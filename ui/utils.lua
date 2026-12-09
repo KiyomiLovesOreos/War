@@ -84,6 +84,7 @@ end
 -- Mirrors G.FUNCS.display_lobby_main_menu_UI from BalatroMultiplayer exactly:
 -- removes G.MAIN_MENU_UI and stores the lobby bar there instead.
 function WAR.UI.show_lobby(definition)
+    if not (G.STAGE and G.STAGE == G.STAGES.MAIN_MENU) then return end
     if G.MAIN_MENU_UI then G.MAIN_MENU_UI:remove() end
     -- Hide the profile/run button while in a lobby
     if G.PROFILE_BUTTON then G.PROFILE_BUTTON:remove(); G.PROFILE_BUTTON = nil end

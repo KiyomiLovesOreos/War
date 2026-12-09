@@ -16,9 +16,19 @@ function WAR.LOBBY.reset_options()
     cfg.hide_score_until_played = false
     cfg.comeback_gold           = true
     cfg.pvp_boss_effects        = true
-    cfg.weeworld_showman        = true
     cfg.same_deck               = true
     cfg.same_seed               = true
+    -- Gamemode-specific starting HP/lives: applies when a gamemode is already
+    -- confirmed (e.g. the host went through the selection screens before this
+    -- reset, so cfg.gamemode is already set).
+    local _gm = cfg.gamemode and WAR.GAMEMODES[cfg.gamemode]
+    if _gm and _gm.starting_lives then
+        cfg.lives = _gm.starting_lives
+    end
+    -- Ruleset-declared options (Showman Effect, Extra Info, ...) come back to
+    -- their declared defaults as well, so a new ruleset never inherits the last
+    -- one's picks.
+    WAR.option_defaults(cfg, true)
 end
 
 -- Deck, stake, sleeve, challenge and seed belong to one lobby's run, never to
@@ -152,7 +162,9 @@ function WAR.LOBBY.push_config()
         ruleset                 = cfg.ruleset or "standard",
         timer_seconds           = cfg.timer_seconds or 0,
         pvp_boss_effects        = cfg.pvp_boss_effects ~= false,
-        weeworld_showman        = cfg.weeworld_showman ~= false,
+        -- Everything the pair declares (Showman Effect, Extra Info, ...), in one
+        -- table so a new ruleset option needs no relay change.
+        layer_options           = WAR.option_values(),
         back                    = cfg.back or "Red Deck",
         stake                   = cfg.stake or 1,
         sleeve                  = cfg.sleeve or "",
@@ -172,6 +184,22 @@ end
 -- Leaving a live match from the pause menu is a forfeit, not a disconnect: the
 -- relay is told at once so the opponent is not left sitting on a dead match
 -- until the socket times out.
+-- Sends the rejoin_match handshake after a mid-game reconnect. The relay
+-- verifies identity and sends back a rejoin_match response with the current
+-- match state; handled in sync.lua.
+function WAR.LOBBY.rejoin_match(code)
+    if not WAR.NET.connected() then return false end
+    local mod_v   = WAR.mod_version and WAR.mod_version() or nil
+    local smods_v = SMODS and SMODS.Version or nil
+    WAR.NET.send({
+        action        = "rejoin_match",
+        code          = code,
+        mod_version   = mod_v,
+        smods_version = smods_v,
+    })
+    return true
+end
+
 function WAR.LOBBY.forfeit()
     if not WAR.GAME.active then return false end
     WAR.NET.send({ action = "forfeit" })

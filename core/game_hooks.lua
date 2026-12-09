@@ -95,13 +95,18 @@ function Game:update(dt)
     -- a timer-based mechanic can measure elapsed play instead of wall clock.
     WAR.GAME._run_time = (WAR.GAME._run_time or 0) + WAR.GAME.mod_dt(dt)
     -- Layer updates: gamemode then ruleset, the same order calculate uses, so a
-    -- ruleset can rely on the gamemode having run first. Only during a live
-    -- match — War's gamemodes and rulesets describe a multiplayer run, and the
-    -- lobby config they are read from is not the thing driving a solo one.
-    -- They get mod_dt: zero while the run is held (ready barrier, paused).
-    if WAR.GAME.active then
+    -- ruleset can rely on the gamemode having run first. A match reads the pair
+    -- from the lobby config; a practice run carries its own. They get mod_dt:
+    -- zero while the run is held (ready barrier, paused).
+    local practice_run = WAR.practice_run()
+    if WAR.GAME.active or practice_run then
         local layer_dt = WAR.GAME.mod_dt(dt)
-        local gm, rs = WAR.LOBBY.config.gamemode, WAR.LOBBY.config.ruleset
+        local gm, rs
+        if practice_run then
+            gm, rs = practice_run.gamemode, practice_run.ruleset
+        else
+            gm, rs = WAR.LOBBY.config.gamemode, WAR.LOBBY.config.ruleset
+        end
         local gm_layer = gm and WAR.GAMEMODES[gm]
         local rs_layer = rs and WAR.RULESETS[rs]
         if gm_layer and gm_layer.update then gm_layer.update(self, layer_dt) end
@@ -109,19 +114,23 @@ function Game:update(dt)
     end
     -- Tick round-counter timer display while waiting for readyBlind.
     -- DynaText already reads G.GAME.round each frame, so just overwrite it.
+    -- A ruleset clock (t._otc) points the DynaText at its own table instead,
+    -- and the round keeps counting underneath for ease_round.
     if WAR.GAME._pvp_timer and G.TIMERS and G.GAME then
         local t = WAR.GAME._pvp_timer
-        t._orig_round = t._orig_round or G.GAME.round
-        if t.paused then
-            G.GAME.round = t._paused_remaining or t.secs
-        else
-            local left = WAR.GAME.timer_remaining()
-            G.GAME.round  = left
-            -- Final ten seconds: one click per second, keyed off the countdown
-            -- so a slow frame can neither double up nor skip a click.
-            if left > 0 and left <= 10 and t._last_click ~= left then
-                t._last_click = left
-                play_sound("war_timer", 1, 1)
+        if not t._otc then
+            t._orig_round = t._orig_round or G.GAME.round
+            if t.paused then
+                G.GAME.round = t._paused_remaining or t.secs
+            else
+                local left = WAR.GAME.timer_remaining()
+                G.GAME.round  = left
+                -- Final ten seconds: one click per second, keyed off the countdown
+                -- so a slow frame can neither double up nor skip a click.
+                if left > 0 and left <= 10 and t._last_click ~= left then
+                    t._last_click = left
+                    play_sound("war_timer", 1, 1)
+                end
             end
         end
     end
@@ -130,6 +139,7 @@ function Game:update(dt)
     -- goes to a node that is replaced a frame later and "Round" stays on screen
     -- while the number counts. Re-check until the row we styled is the live one.
     if WAR.UI.sync_timer_hud then WAR.UI.sync_timer_hud() end
+    if WAR.UI.tick_peer_reconnect then WAR.UI.tick_peer_reconnect() end
     -- Blind-entry recovery: a startBlind that beat the select screen, and a
     -- readyBlind that never drew one.
     if WAR.SYNC then
@@ -138,6 +148,7 @@ function Game:update(dt)
     end
     if WAR.UI.sync_rival_icons then WAR.UI.sync_rival_icons() end
     if WAR.NET.connected() then
+        WAR.NET.keepalive()
         local ok, err = pcall(WAR.SYNC.tick)
         if not ok then WAR.log("[WAR TICK] " .. tostring(err)) end
     end
@@ -194,18 +205,45 @@ function Game:start_run(start_params)
         -- inherits whatever the deck picker last browsed.
         start_params.casl_sleeve_choice = local_run.sleeve or "sleeve_casl_none"
     end
+    -- Practice pair for the run about to start. Restarting from inside a
+    -- practice run (pause menu -> Start New Run) keeps its ruleset; a run
+    -- started from the main menu only picks one up through the practice screens.
+    local practice = (not WAR.GAME.active) and WAR.PRACTICE.pending or nil
+    if not practice and not WAR.GAME.active
+       and G.STAGES and G.STAGE == G.STAGES.RUN then
+        practice = WAR.practice_run()
+    end
     _orig_start_run(self, start_params)
-    if WAR.GAME.active then
-        -- Record stake and deck for end-of-match achievement increments.
-        WAR.GAME.match_stake = G.GAME and G.GAME.stake
-        WAR.GAME.match_deck  = G.GAME and G.GAME.back and G.GAME.back.name
-        -- Bans come from the gamemode + ruleset pair so the ruleset screen can
-        -- show exactly what is disabled. Fall back to the standard ruleset when
-        -- a lobby was created before a ruleset was recorded.
-        local rs_key = WAR.LOBBY.config.ruleset or "standard"
-        local gm_key = WAR.LOBBY.config.gamemode or "vanilla"
+    if practice then
+        local opts = {}
+        for k, v in pairs(practice.options or {}) do opts[k] = v end
+        G.GAME.war_practice = {
+            gamemode = practice.gamemode,
+            ruleset  = practice.ruleset,
+            options  = opts,
+        }
+        WAR.PRACTICE.pending = nil
+    end
+    if WAR.GAME.active or WAR.practice_run() then
+        local practice_run = WAR.practice_run()
+        local gm_key, rs_key
+        if practice_run then
+            -- A practice run has no lobby, so no lobby modifiers either.
+            WAR.MODIFIERS = {}
+            gm_key = practice_run.gamemode or "vanilla"
+            rs_key = practice_run.ruleset  or "standard"
+        else
+            -- Record stake and deck for end-of-match achievement increments.
+            WAR.GAME.match_stake = G.GAME and G.GAME.stake
+            WAR.GAME.match_deck  = G.GAME and G.GAME.back and G.GAME.back.name
+            -- Bans come from the gamemode + ruleset pair so the ruleset screen can
+            -- show exactly what is disabled. Fall back to the standard ruleset when
+            -- a lobby was created before a ruleset was recorded.
+            rs_key = WAR.LOBBY.config.ruleset or "standard"
+            gm_key = WAR.LOBBY.config.gamemode or "vanilla"
+            WAR.sync_option_modifiers(WAR.LOBBY.config)
+        end
         G.GAME.banned_keys = G.GAME.banned_keys or {}
-        WAR.sync_option_modifiers(WAR.LOBBY.config)
         for k in pairs(WAR.banned_keys_for(gm_key, rs_key)) do
             G.GAME.banned_keys[k] = true
         end
@@ -500,6 +538,7 @@ function Game:update_selecting_hand(dt)
     -- nil or a preliminary value depending on the call site).
     if WAR.GAME.active and not WAR.GAME.pvp_round() then
         WAR.GAME._hand_state_sent = false
+        WAR.GAME._last_round_damage = nil
         if not WAR.GAME._blind_chips_target and G.GAME and G.GAME.blind then
             local c = G.GAME.blind.chips
             local n = tonumber(c)
@@ -521,6 +560,16 @@ function Game:update_selecting_hand(dt)
         G.STATE_COMPLETE = false
         G.STATE          = G.STATES.HAND_PLAYED
         return
+    end
+    -- Resend hands when the count changes mid-blind (boss effects that reduce
+    -- hands, Burglar-style gains, etc.).  Runs every SELECTING_HAND frame but
+    -- only sends a network message on an actual change.
+    if WAR.GAME.active and WAR.GAME.pvp_round() then
+        local curr = WAR.GAME.hands_left()
+        if WAR.GAME._last_pvp_hands_sent ~= curr then
+            WAR.GAME._last_pvp_hands_sent = curr
+            WAR.GAME.send_hand_state()
+        end
     end
     _orig_update_selecting_hand(self, dt)
 end
@@ -584,7 +633,10 @@ function Game:update_new_round(dt)
             local target = WAR.GAME._blind_chips_target
             WAR.GAME._blind_chips_target = nil
             if chips < target then
-                WAR.NET.send({ action = "failRound" })
+                local _gm = (WAR.active_pair())
+                local _dmg = (_gm == "attrition" and WAR.ATTRITION)
+                             and WAR.ATTRITION.blind_damage(chips, target) or nil
+                WAR.NET.send({ action = "failRound", damage = _dmg })
                 if not mr_bones_would_save(chips, target) then
                     WAR.GAME.force_pass()
                 end
@@ -623,7 +675,10 @@ end_round = function(...)
             local target = WAR.GAME._blind_chips_target
             WAR.GAME._blind_chips_target = nil
             if chips < target then
-                WAR.NET.send({ action = "failRound" })
+                local _gm = (WAR.active_pair())
+                local _dmg = (_gm == "attrition" and WAR.ATTRITION)
+                             and WAR.ATTRITION.blind_damage(chips, target) or nil
+                WAR.NET.send({ action = "failRound", damage = _dmg })
                 -- If Mr. Bones would fire (threshold met + joker present), it
                 -- handles the round transition itself; skip force_pass so we
                 -- don't double-defeat.  failRound + life deduction still apply.
@@ -655,12 +710,16 @@ add_round_eval_row = function(config)
         -- Comeback gold: awarded when we lost and the option is enabled.
         -- The $5 is included in the bottom row's total so cash_out awards it.
         if WAR.GAME.pvp_lost and WAR.LOBBY.config.comeback_gold ~= false then
-            _comeback_pending = _comeback_pending + 5
+            local gm = (WAR.active_pair())
+            local amount = (gm == "attrition")
+                and math.max(1, WAR.GAME._last_round_damage or 1)
+                or 5
+            _comeback_pending = _comeback_pending + amount
             _orig_add_round_eval_row({
                 bonus   = true,
                 name    = "war_comeback",
                 pitch   = (config.pitch or 0.9) + 0.06,
-                dollars = 5,
+                dollars = amount,
             })
         end
         return
@@ -671,12 +730,16 @@ add_round_eval_row = function(config)
        and WAR.GAME.non_pvp_failed and WAR.LOBBY.config.comeback_gold ~= false then
         WAR.GAME.non_pvp_failed = false
         _orig_add_round_eval_row(config)
-        _comeback_pending = _comeback_pending + 5
+        local gm = (WAR.active_pair())
+        local amount = (gm == "attrition")
+            and math.max(1, WAR.GAME._last_round_damage or 1)
+            or 5
+        _comeback_pending = _comeback_pending + amount
         _orig_add_round_eval_row({
             bonus   = true,
             name    = "war_comeback",
             pitch   = (config.pitch or 0.9) + 0.06,
-            dollars = 5,
+            dollars = amount,
         })
         return
     end
@@ -823,12 +886,34 @@ G.FUNCS.select_blind = function(e)
     end
     _orig_select_blind(e)
     if WAR.GAME.active then
+        -- Snapshot legendary jokers on blind entry, before scoring begins.
+        -- Canio (and anything else that destroys jokers mid-hand) won't be in
+        -- G.jokers.cards by the time winGame arrives; capturing here means the
+        -- win check reflects what was present at the START of the final blind.
+        WAR.GAME.snapshot_legendaries()
         -- Check joker slots at the blind entry point (shop just ended).
         if WAR.GAME.missing_joker_valid and G.jokers then
             local lim = G.jokers.config and G.jokers.config.card_limit or 5
             if #G.jokers.cards >= lim then WAR.GAME.missing_joker_valid = false end
         end
         WAR.NET.send({ action = "setLocation", location = "Blind" })
+        -- Blind entry is the one OTC grant. on_start_blind re-enters through
+        -- this wrapper for the rival boss, so it must not add its own.
+        if WAR.OTC and WAR.OTC.grant_entry then WAR.OTC.grant_entry() end
+    end
+end
+
+-- A skip is the only way past a blind without entering it, so the clock has to
+-- hand out the same window here or skipping quietly costs time.
+local _orig_skip_blind = G.FUNCS.skip_blind
+if _orig_skip_blind then
+    G.FUNCS.skip_blind = function(e)
+        local before = G.GAME and G.GAME.skips
+        _orig_skip_blind(e)
+        if WAR.GAME.active and WAR.OTC and WAR.OTC.grant_entry
+           and G.GAME and (G.GAME.skips or 0) > (before or 0) then
+            WAR.OTC.grant_entry()
+        end
     end
 end
 
@@ -951,14 +1036,30 @@ end
 -- General WAR Mod Calculate - Typically used for achievement unlocks
 WAR.calculate = function(self, context)
     -- WAR.RULESETS["xmas"]["calculate"](self, context) was using for testing
-    if WAR.GAME.active then
+    local practice = WAR.practice_run()
+    if WAR.GAME.active or practice then
 
-        local gm, rs = WAR.LOBBY.config.gamemode, WAR.LOBBY.config.ruleset
+        local gm, rs
+        if practice then
+            gm, rs = practice.gamemode, practice.ruleset
+        else
+            gm, rs = WAR.LOBBY.config.gamemode, WAR.LOBBY.config.ruleset
+        end
+        local flags = {}
         if WAR.GAMEMODES[gm] and WAR.GAMEMODES[gm]["calculate"] then
-            WAR.GAMEMODES[gm]["calculate"](self, context)
+            local r = WAR.GAMEMODES[gm]["calculate"](self, context)
+            if type(r) == 'table' then for k, v in pairs(r) do flags[k] = v end end
         end
         if WAR.RULESETS[rs] and WAR.RULESETS[rs]["calculate"] then
-            WAR.RULESETS[rs]["calculate"](self, context)
+            local r = WAR.RULESETS[rs]["calculate"](self, context)
+            if type(r) == 'table' then for k, v in pairs(r) do flags[k] = v end end
+        end
+
+        -- Practice plays the ruleset solo; everything below counts toward
+        -- match achievements and has no business firing in a solo run.
+        if not WAR.GAME.active then
+            if next(flags) then return flags end
+            return
         end
 
         if context.joker_type_destroyed then
@@ -1008,6 +1109,10 @@ WAR.calculate = function(self, context)
                 end
             end
         end
+
+        -- Propagate any flags returned by the active gamemode/ruleset to SMODS
+        -- (e.g. shop_create_flags from the packaged ruleset).
+        if next(flags) then return flags end
 
         if context.evaluate_poker_hand then
             -- Supernova: one hand type 25 times in a single match. The same context
@@ -1148,7 +1253,7 @@ end
 
 -- Show banned keys as debuffed in the collection when a run with bans is active.
 function WAR.key_banned(key)
-    if not (WAR.GAME and WAR.GAME.active) then return false end
+    if not (WAR.GAME and (WAR.GAME.active or WAR.practice_run())) then return false end
     if not (key and G.GAME and G.GAME.banned_keys) then return false end
     return G.GAME.banned_keys[key] and true or false
 end

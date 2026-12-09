@@ -570,21 +570,36 @@ function G.FUNCS.war_copy_code(e)
 end
 
 -- Toggle for host: interactive. For guest: arrows/button disabled, same visual.
-local function war_toggle(label, ref_value)
-    local cfg = WAR.LOBBY.config
+-- `cfg` is the table the value lives on: the lobby's shared config, or the
+-- practice store when these are a solo player's own settings.
+local function war_toggle(label, ref_value, cfg)
+    cfg = cfg or WAR.LOBBY.config
     if cfg[ref_value] == nil then cfg[ref_value] = false end
     local t = create_toggle({
         label     = label,
         ref_table = cfg,
         ref_value = ref_value,
         callback  = function()
-            WAR.NET.send({ action="config", [ref_value]=cfg[ref_value] })
-            -- Same Deck/Stake and Same Seed change what the side panels show,
-            -- so refresh them now rather than on the next lobby event.
-            if WAR.UI.update_deck_info then WAR.UI.update_deck_info() end
+            if cfg == WAR.LOBBY.config then
+                WAR.NET.send({ action="config", [ref_value]=cfg[ref_value] })
+                -- Ruleset options also travel as one table, so a value the relay
+                -- has never heard of still reaches the guest.
+                if WAR.option_index()[ref_value] then
+                    WAR.NET.send({ action="config", layer_options = WAR.option_values() })
+                end
+                -- Only the shared deck/seed switches change what the side panels
+                -- show, and only a live lobby has side panels to rebuild. Any
+                -- other toggle (practice, or a ruleset option) must not touch
+                -- them — that is what put the lobby panels on the main menu.
+                if WAR.LOBBY.code
+                   and (ref_value == "same_deck" or ref_value == "same_seed")
+                   and WAR.UI.update_deck_info then
+                    WAR.UI.update_deck_info()
+                end
+            end
         end,
     })
-    if not WAR.LOBBY.is_host then
+    if cfg == WAR.LOBBY.config and not WAR.LOBBY.is_host then
         -- t = R → nodes[2] = C(toggle col) → nodes[1] = C(black bg) → nodes[1] = C(button)
         local btn = t.nodes[2] and t.nodes[2].nodes[1] and t.nodes[2].nodes[1].nodes[1]
         if btn and btn.config then
@@ -596,28 +611,58 @@ local function war_toggle(label, ref_value)
     return t
 end
 
--- General tab: starting lives
+-- One toggle per row with a little air around it: create_toggle's own row packs
+-- several of them tight when they are stacked in a tab.
+local function war_toggle_row(label, ref_value, cfg)
+    return { n=G.UIT.R, config={ align="cm", padding=0.1 }, nodes={
+        war_toggle(label, ref_value, cfg),
+    }}
+end
+
 local function war_opts_general_content()
     local cfg  = WAR.LOBBY.config
-    local opts = {}
-    for i = 2, 32 do opts[#opts+1] = tostring(i) end
-    local cur  = tonumber(cfg.lives) or 4
-    local idx  = math.max(1, math.min(#opts, cur - 1))
-    local lives_ctrl = create_option_cycle({
-        options      = WAR.LOBBY.is_host and opts or {tostring(cfg.lives or 4)},
-        opt_callback = WAR.LOBBY.is_host and "war_set_lives" or nil,
-        current_option = WAR.LOBBY.is_host and idx or 1,
-        minw=4, scale=0.45, label=localize('war_opt_lives'),
-    })
 
-    local timer_opts  = { localize('war_timer_off'), "30", "60", "90", "120" }
+    -- Lives / HP control: cycle for vanilla, cycle for Attrition.
+    local lives_ctrl
+    if cfg.gamemode == "attrition" then
+        local hp_opts = { "50","100","150","200","250","300","350","400","450","500" }
+        local cur_hp  = tonumber(cfg.lives) or 100
+        local hp_idx  = 2   -- default: 100
+        for i, v in ipairs(hp_opts) do
+            if tonumber(v) == cur_hp then hp_idx = i end
+        end
+        lives_ctrl = create_option_cycle({
+            options        = WAR.LOBBY.is_host and hp_opts or { tostring(cur_hp) },
+            opt_callback   = WAR.LOBBY.is_host and "war_set_hp" or nil,
+            current_option = WAR.LOBBY.is_host and hp_idx or 1,
+            minw=4, scale=0.45, label=localize('war_opt_starting_hp'),
+        })
+    else
+        local opts = {}
+        for i = 2, 32 do opts[#opts+1] = tostring(i) end
+        local cur = tonumber(cfg.lives) or 4
+        local idx = math.max(1, math.min(#opts, cur - 1))
+        lives_ctrl = create_option_cycle({
+            options        = WAR.LOBBY.is_host and opts or {tostring(cfg.lives or 4)},
+            opt_callback   = WAR.LOBBY.is_host and "war_set_lives" or nil,
+            current_option = WAR.LOBBY.is_host and idx or 1,
+            minw=4, scale=0.45, label=localize('war_opt_lives'),
+        })
+    end
+
+    local is_otc      = (cfg.ruleset == "on_the_clock")
+    local timer_opts  = is_otc
+        and { "30", "45", "60", "90", "120" }
+        or  { localize('war_timer_off'), "30", "60", "90", "120" }
     local timer_secs  = tonumber(cfg.timer_seconds) or 0
-    local timer_idx   = 1
+    local timer_idx   = is_otc and 3 or 1   -- OTC default: 60 (index 3 of its list)
     for i, v in ipairs(timer_opts) do
         if tonumber(v) == timer_secs then timer_idx = i end
     end
+    local guest_timer_label = is_otc and tostring(timer_secs > 0 and timer_secs or 60)
+                                      or (timer_secs > 0 and tostring(timer_secs) or localize('war_timer_off'))
     local timer_ctrl = create_option_cycle({
-        options        = WAR.LOBBY.is_host and timer_opts or { timer_secs > 0 and tostring(timer_secs) or localize('war_timer_off') },
+        options        = WAR.LOBBY.is_host and timer_opts or { guest_timer_label },
         opt_callback   = WAR.LOBBY.is_host and "war_set_timer" or nil,
         current_option = WAR.LOBBY.is_host and timer_idx or 1,
         minw=4, scale=0.45, label=localize('war_opt_timer'),
@@ -667,7 +712,6 @@ local function war_opts_gameplay_content()
     if cfg.hide_score_until_played == nil then cfg.hide_score_until_played = false end
     if cfg.comeback_gold           == nil then cfg.comeback_gold           = true  end
     if cfg.pvp_boss_effects        == nil then cfg.pvp_boss_effects        = true  end
-    if cfg.weeworld_showman        == nil then cfg.weeworld_showman        = true  end
     if cfg.same_deck               == nil then cfg.same_deck               = true  end
     if cfg.same_seed               == nil then cfg.same_seed               = true  end
 
@@ -679,10 +723,6 @@ local function war_opts_gameplay_content()
         nodes[#nodes+1] = war_toggle(localize('war_opt_hide_score'),    "hide_score_until_played")
         nodes[#nodes+1] = war_toggle(localize('war_opt_comeback_gold'), "comeback_gold")
         nodes[#nodes+1] = war_toggle(localize('war_opt_boss_effects'),  "pvp_boss_effects")
-        -- Showman Effect toggle only appears when the Wee World ruleset is active.
-        if cfg.ruleset == "weeworld" then
-            nodes[#nodes+1] = war_toggle(localize('war_opt_showman'), "weeworld_showman")
-        end
     else
         -- Same Deck/Stake covers everything the deck picker produces: deck,
         -- stake, sleeve, challenge and the compat payloads that come with them.
@@ -698,13 +738,29 @@ local function war_opts_gameplay_content()
     }, nodes=nodes}
 end
 
+-- Ruleset tab: whatever the picked gamemode + ruleset declare (Showman Effect
+-- in Wee World, Extra Info in Jimbo's Christmas, ...). The tab itself only
+-- exists when the pair declares something, so this content is never empty.
+local function war_opts_ruleset_content()
+    local cfg   = WAR.LOBBY.config
+    local nodes = {}
+    for _, opt in ipairs(WAR.layer_options(cfg.gamemode, cfg.ruleset)) do
+        if cfg[opt.key] == nil then cfg[opt.key] = opt.default end
+        nodes[#nodes+1] = war_toggle_row(localize(opt.label), opt.key)
+    end
+    return { n=G.UIT.ROOT, config={
+        emboss=0.05, minh=4, r=0.1, minw=10,
+        align="tm", padding=0.2, colour=G.C.BLACK,
+    }, nodes=nodes}
+end
+
 -- Page switch: the tab's definition is built once when the popup opens, so the
 -- cheapest correct redraw is to reopen the dialog on the gameplay tab.
 function G.FUNCS.war_opts_page_cycle(e)
     local n = e and e.to_key
     if not n or n < 1 or n > 2 then return end
     WAR.LOBBY.opts_page = n
-    WAR.LOBBY.opts_tab  = 2
+    WAR.LOBBY.opts_tab  = "gameplay"
     WAR.UI.open_instant(G.UIDEF.war_options_popup())
 end
 
@@ -719,6 +775,22 @@ local function war_opts_bans_content()
     }}
 end
 
+-- The tab set is built per open because the ruleset tab only exists while the
+-- picked pair declares options. Keys are names, not positions, so the tab a
+-- player was on survives the ruleset changing under it.
+local function war_opts_tab_list()
+    local cfg = WAR.LOBBY.config
+    local tabs = {
+        { key = "general",  label = localize('war_tab_general'),  make = war_opts_general_content  },
+        { key = "gameplay", label = localize('war_tab_gameplay'), make = war_opts_gameplay_content },
+    }
+    if #WAR.layer_options(cfg.gamemode, cfg.ruleset) > 0 then
+        tabs[#tabs+1] = { key = "ruleset", label = localize('war_tab_ruleset'), make = war_opts_ruleset_content }
+    end
+    tabs[#tabs+1] = { key = "bans", label = localize('war_tab_bans'), make = war_opts_bans_content }
+    return tabs
+end
+
 function G.UIDEF.war_options_popup(back_func)
     local top = {}
     if not WAR.LOBBY.is_host then
@@ -729,14 +801,27 @@ function G.UIDEF.war_options_popup(back_func)
             }},
         }}
     end
-    top[#top+1] = create_tabs({
-        colour = G.C.BOOSTER,
-        tabs = {
-            { label=localize('war_tab_general'),  chosen=((WAR.LOBBY.opts_tab or 1) == 1), tab_definition_function=war_opts_general_content  },
-            { label=localize('war_tab_gameplay'), chosen=((WAR.LOBBY.opts_tab or 1) == 2), tab_definition_function=war_opts_gameplay_content  },
-            { label=localize('war_tab_bans'),     chosen=((WAR.LOBBY.opts_tab or 1) == 3), tab_definition_function=war_opts_bans_content      },
-        },
-    })
+
+    local tabs   = war_opts_tab_list()
+    local chosen = WAR.LOBBY.opts_tab or "general"
+    local entries, found = {}, false
+    for _, t in ipairs(tabs) do
+        if t.key == chosen then found = true end
+        entries[#entries+1] = {
+            label = t.label,
+            chosen = (t.key == chosen),
+            tab_definition_function = t.make,
+        }
+    end
+    -- The pair lost the tab the popup was on (a ruleset change, a stale tab
+    -- from the previous lobby): land on General instead of on no tab at all.
+    if not found then
+        chosen = "general"
+        for i, t in ipairs(tabs) do entries[i].chosen = (t.key == chosen) end
+    end
+    WAR.LOBBY.opts_tab = chosen
+
+    top[#top+1] = create_tabs({ colour = G.C.BOOSTER, tabs = entries })
     return create_UIBox_generic_options({
         back_func = back_func or "exit_overlay_menu",
         contents = {
@@ -748,13 +833,53 @@ end
 function G.FUNCS.war_lobby_options(e)
     -- Fresh opens land on General; the page buttons reopen straight onto
     -- Gameplay by setting opts_tab themselves.
-    WAR.LOBBY.opts_tab = 1
+    WAR.LOBBY.opts_tab = "general"
     WAR.UI.open_instant(G.UIDEF.war_options_popup())
+end
+
+-- Practice has no lobby, so the picked pair's own options get a small popup of
+-- their own, reached from the ruleset screen. Same declarations, different
+-- store: nothing here is sent anywhere.
+function G.UIDEF.war_practice_options()
+    local gm, rs = WAR.UI._sel_gamemode, WAR.UI._sel_ruleset
+    local cfg    = WAR.PRACTICE.options
+    local nodes  = {}
+    for _, opt in ipairs(WAR.layer_options(gm, rs)) do
+        if cfg[opt.key] == nil then cfg[opt.key] = opt.default end
+        nodes[#nodes+1] = war_toggle_row(localize(opt.label), opt.key, cfg)
+    end
+    return create_UIBox_generic_options({
+        back_func = "war_return_to_rulesets",
+        contents = {
+            { n=G.UIT.R, config={ align="cm", padding=0.08 }, nodes={
+                { n=G.UIT.T, config={
+                    text=localize('war_practice_options'),
+                    scale=0.45, colour=G.C.UI.TEXT_LIGHT, shadow=true,
+                }},
+            }},
+            { n=G.UIT.R, config={
+                align="cm", r=0.1, colour=G.C.BLACK, emboss=0.05, padding=0.15,
+            }, nodes={
+                { n=G.UIT.C, config={ align="tm", minw=8 }, nodes=nodes },
+            }},
+        },
+    })
+end
+
+function G.FUNCS.war_practice_options(e)
+    WAR.UI.open(G.UIDEF.war_practice_options())
 end
 
 function G.FUNCS.war_set_lives(args)
     if not WAR.LOBBY.is_host then return end
     WAR.LOBBY.config.lives = tonumber(args.to_val) or 4
+    WAR.NET.send({ action="config", lives=WAR.LOBBY.config.lives })
+    if WAR.UI.create_lobby_panels then WAR.UI.create_lobby_panels() end
+end
+
+function G.FUNCS.war_set_hp(args)
+    if not WAR.LOBBY.is_host then return end
+    WAR.LOBBY.config.lives = tonumber(args.to_val) or 100
     WAR.NET.send({ action="config", lives=WAR.LOBBY.config.lives })
     if WAR.UI.create_lobby_panels then WAR.UI.create_lobby_panels() end
 end
@@ -933,6 +1058,16 @@ end
 --   Reads SMODS arg format (deck_choice/stake_choice) and captures seed.
 local _orig_start_run = G.FUNCS.start_run
 G.FUNCS.start_run = function(e, args)
+    if WAR._deck_selecting and WAR.PRACTICE.pending then
+        -- Practice: the pair the player picked rides on the run (Game:start_run
+        -- stashes it), and vanilla starts the run on exactly the args the deck,
+        -- stake and seed pickers produced. The flags are dropped from the
+        -- config below so exit_overlay_menu leaves the pending pair alone.
+        WAR._deck_selecting     = false
+        WAR._deck_select_return = nil
+        G.FUNCS.exit_overlay_menu()
+        return _orig_start_run(e, args)
+    end
     if WAR._deck_selecting then
         -- Same Deck/Stake on: the host's deck is the match's deck, so the guest
         -- is only browsing — close cleanly without touching config. Off: the
@@ -1044,16 +1179,20 @@ G.FUNCS.start_challenge_run = function(e)
     end
 
     -- Same Deck/Stake on: a guest's challenge pick means nothing (browse mode).
-    if not WAR.LOBBY.is_host and WAR.LOBBY.config.same_deck ~= false then
+    -- A practice run has no guest, so its pick is a real pick.
+    if not WAR.PRACTICE.pending and not WAR.LOBBY.is_host
+       and WAR.LOBBY.config.same_deck ~= false then
         WAR._deck_selecting     = false
         WAR._deck_select_return = nil
         G.FUNCS.exit_overlay_menu()
         return
     end
     local return_dest = WAR._deck_select_return
+    local practice    = WAR.PRACTICE.pending
     G.FUNCS.exit_overlay_menu()
     WAR._deck_selecting     = true
     WAR._deck_select_return = return_dest
+    WAR.PRACTICE.pending    = practice
     G.FUNCS.start_run(e, args)
 end
 
@@ -1061,11 +1200,17 @@ end
 local _orig_options = G.FUNCS.options
 G.FUNCS.options = function(e)
     if WAR._deck_selecting then
-        local return_dest         = WAR._deck_select_return
-        WAR._deck_selecting       = false
-        WAR._deck_select_return   = nil
+        local return_dest = WAR._deck_select_return
+        local practice    = WAR.PRACTICE.pending
+        WAR._deck_selecting     = false
+        WAR._deck_select_return = nil
         G.FUNCS.exit_overlay_menu()
-        if return_dest == "rulesets" then
+        if practice then
+            -- Practice: back to the ruleset screen, pair still selected.
+            WAR.PRACTICE.pending = nil
+            WAR.PRACTICE.picking = true
+            WAR.UI.open(G.UIDEF.war_ruleset_select(WAR.UI._sel_gamemode, WAR.UI._sel_ruleset))
+        elseif return_dest == "rulesets" then
             WAR.UI.open(G.UIDEF.war_ruleset_select(WAR.UI._sel_gamemode, WAR.UI._sel_ruleset))
         end
         return
@@ -1079,6 +1224,13 @@ G.FUNCS.exit_overlay_menu = function(e)
     -- Guest was browsing in read-only mode — restore their actual profile.
     if WAR._deck_selecting and not WAR.LOBBY.is_host then
         WAR.UI.exit_war_profile()
+    end
+    -- Closing the run selector without picking anything (Esc, Continue, the
+    -- challenge tab) drops a practice pick. The start_run wrapper clears
+    -- _deck_selecting before closing, so a pick that did start a run keeps it.
+    if WAR._deck_selecting and WAR.PRACTICE.pending then
+        WAR.PRACTICE.pending = nil
+        WAR.PRACTICE.picking = false
     end
     WAR._deck_selecting     = false
     WAR._deck_select_return = nil
@@ -1272,6 +1424,19 @@ function G.FUNCS.war_open_deck_stake_pre_lobby(e)
     if WAR.LOBBY.is_host or WAR.LOBBY.config.same_deck == false then
         war_restore_deck_state()
     end
+    G.FUNCS.setup_run(e)
+    war_clean_run_select_ui()
+end
+
+-- Opened from the practice ruleset screen: a solo run under the picked pair.
+-- Nothing is captured here — the deck, stake and seed pickers feed vanilla
+-- start_run directly — so the flags only buy the War treatment of the screen
+-- (SELECT, no Last Run, no Continue) and the way back to the rulesets.
+function G.FUNCS.war_open_practice_run_setup(e)
+    WAR.PRACTICE.picking    = false
+    WAR._deck_select_return = nil
+    WAR._deck_selecting     = true
+    war_apply_smods_hooks()
     G.FUNCS.setup_run(e)
     war_clean_run_select_ui()
 end
@@ -1510,14 +1675,16 @@ function WAR.UI.create_lobby_panels()
             { n=G.UIT.O, config={ w=0.32, h=0.32, object=stake_sprite,
                 hover=true, can_collide=false }},
             { n=G.UIT.B, config={ w=0.06, h=0.1 }},
-            { n=G.UIT.T, config={ text=stake_name, scale=RS,
+            { n=G.UIT.T, config={ text=stake_name or "", scale=RS,
                 colour=G.C.WHITE, shadow=true }},
         }}, G.C.BLUE, RW, RH)
 
     local lives_box = war_colour_box(
         { n=G.UIT.R, config={ align="cm", padding=0.03 }, nodes={
             { n=G.UIT.T, config={
-                text=tostring(lives).." "..localize('war_panel_lives_label'),
+                text=tostring(lives).." "..(cfg.gamemode == "attrition"
+                    and localize('war_panel_hp_label')
+                    or  localize('war_panel_lives_label')),
                 scale=RS, colour=G.C.WHITE, shadow=true }},
         }}, {0.93, 0.32, 0.65, 1}, RW, RH)
 
@@ -1528,13 +1695,13 @@ function WAR.UI.create_lobby_panels()
     local timer_col  = timer_secs > 0 and G.C.SECONDARY_SET.Uncommon or G.C.IMPORTANT
     local timer_box = war_colour_box(
         { n=G.UIT.R, config={ align="cm", padding=0.03 }, nodes={
-            { n=G.UIT.T, config={ text=timer_text,
+            { n=G.UIT.T, config={ text=timer_text or "",
                 scale=RS, colour=G.C.WHITE, shadow=true }},
         }}, timer_col, RW, RH)
 
     local seed_bar = war_colour_box(
         { n=G.UIT.R, config={ align="cm", padding=0.03 }, nodes={
-            { n=G.UIT.T, config={ text=seed, scale=RS,
+            { n=G.UIT.T, config={ text=seed or "",  scale=RS,
                 colour=G.C.WHITE, shadow=true }},
         }}, G.C.GREEN, RW, 0)
 
@@ -1832,6 +1999,76 @@ function WAR.UI.start_reconnect(code, is_host)
     G.E_MANAGER:add_event(Event({
         trigger="after", delay=WAR_RECONNECT_DELAY, timer="REAL", blockable=false,
         func=function() war_try_reconnect(); return true end,
+    }))
+end
+
+-- ── Mid-game reconnect ────────────────────────────────────────────────────────
+-- Distinct from the lobby reconnect: the socket died during a live match.
+-- The relay holds the lobby for GRACE_SECS; we race to get back in before it
+-- expires. No lobby UI is shown; just an overlay and retry attempts.
+
+local WAR_MAX_MIDGAME_RECONNECT   = 8
+local WAR_MIDGAME_RECONNECT_DELAY = 3
+
+local function war_try_midgame_reconnect()
+    if not WAR.GAME._reconnecting then return end
+    local code = WAR.GAME._reconnect_code
+    if not code then return end
+
+    WAR.GAME._reconnect_attempts = (WAR.GAME._reconnect_attempts or 0) + 1
+    WAR.log("[WAR] Mid-game reconnect attempt " .. WAR.GAME._reconnect_attempts
+          .. "/" .. WAR_MAX_MIDGAME_RECONNECT .. " code=" .. code)
+
+    if WAR.UI.update_reconnecting then
+        WAR.UI.update_reconnecting(WAR.GAME._reconnect_attempts, WAR_MAX_MIDGAME_RECONNECT)
+    end
+
+    if WAR.GAME._reconnect_attempts > WAR_MAX_MIDGAME_RECONNECT then
+        WAR.log("[WAR] Mid-game reconnect: max attempts reached, giving up")
+        WAR.GAME._reconnecting   = false
+        WAR.GAME._reconnect_code = nil
+        WAR.GAME.active          = false
+        WAR.LOBBY.leave_local()
+        if WAR.UI.hide_reconnecting then WAR.UI.hide_reconnecting() end
+        WAR.UI.show_message(localize('war_reconnect_failed'))
+        return
+    end
+
+    local function schedule_retry()
+        G.E_MANAGER:add_event(Event({
+            trigger="after", delay=WAR_MIDGAME_RECONNECT_DELAY, timer="REAL", blockable=false,
+            func=function() war_try_midgame_reconnect(); return true end,
+        }))
+    end
+
+    if not WAR.NET.connected() then
+        local ok = WAR.NET.connect()
+        if not ok then schedule_retry(); return end
+    end
+
+    WAR.AUTH.auto_login(function(ok)
+        if not ok or not WAR.GAME._reconnecting then schedule_retry(); return end
+        local sent = WAR.LOBBY.rejoin_match and WAR.LOBBY.rejoin_match(code)
+        if not sent then schedule_retry(); return end
+        -- Queue a safety retry: if rejoin_match response never comes, try again.
+        G.E_MANAGER:add_event(Event({
+            trigger="after", delay=WAR_MIDGAME_RECONNECT_DELAY * 2, timer="REAL", blockable=false,
+            func=function()
+                if WAR.GAME._reconnecting then war_try_midgame_reconnect() end
+                return true
+            end,
+        }))
+    end)
+end
+
+function WAR.UI.start_midgame_reconnect(code, is_host)
+    WAR.GAME._reconnect_code     = code
+    WAR.GAME._reconnect_is_host  = is_host or false
+    WAR.GAME._reconnect_attempts = 0
+    if WAR.UI.show_reconnecting then WAR.UI.show_reconnecting() end
+    G.E_MANAGER:add_event(Event({
+        trigger="after", delay=1, timer="REAL", blockable=false,
+        func=function() war_try_midgame_reconnect(); return true end,
     }))
 end
 

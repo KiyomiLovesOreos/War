@@ -8,6 +8,10 @@ WAR.RULESETS["xmas"] = {
         Enhanced = true,     -- enhanced playing cards (Steel, Gold, Stone, etc.)
         Voucher  = true,
     },
+    -- Shown in the settings tab that appears for this ruleset only.
+    options = {
+        { key = "xmas_extra_info", label = "war_opt_xmas_extra_info", default = false },
+    },
     -- Merry balalamas!
     -- everything is wrapped up to hide their actual card
     -- jokers have special colours to show their rarity (mayb i'll add ui)
@@ -21,32 +25,49 @@ local SOUL_SPRITE_POS = { x = 3, y = 1 }
 -- src/card_draw.lua), not in vanilla's card draw — patching card.lua does
 -- nothing on a SMODS install. Wrap the step instead: a wrapped Soul draws the
 -- wrap-atlas sprite below and must not draw the vanilla one as well.
+-- Cards with soul_pos (legendary jokers etc.) also get a 'floating_sprite'
+-- step (order 60) that draws the joker art as a dissolve overlay — that must
+-- be suppressed for all wrapped non-Soul cards too.
 local soul_step_muted = false
+local is_wrapped  -- forward-declared; assigned below after mute_shared_soul_step
+-- Keys of the SMODS DrawSteps we need to suppress for wrapped cards.
+-- Tracked per-key so the retry loop never double-wraps a step.
+local _muted_steps = {}
 local function mute_shared_soul_step()
     if soul_step_muted then return end
     local steps = SMODS and SMODS.DrawSteps
     if type(steps) ~= 'table' then return end
+    local all_done = true
     for _, step in pairs(steps) do
-        if type(step) == 'table' and step.key == 'soul' and type(step.func) == 'function' then
-            local step_func = step.func
-            step.func = function(card, ...)
-                if card._war_xmas_soul then return end
-                return step_func(card, ...)
+        if type(step) == 'table' and type(step.func) == 'function'
+           and (step.key == 'soul' or step.key == 'floating_sprite') then
+            if not _muted_steps[step.key] then
+                all_done = false
+                local step_func = step.func
+                step.func = function(card, ...)
+                    if card._war_xmas_soul then return end  -- c_soul: own draw step
+                    if is_wrapped(card)     then return end  -- all wrapped: hide
+                    return step_func(card, ...)
+                end
+                _muted_steps[step.key] = true
             end
-            soul_step_muted = true
         end
+    end
+    -- Only stop retrying once both steps have been found and patched.
+    if _muted_steps['soul'] and _muted_steps['floating_sprite'] then
+        soul_step_muted = true
     end
 end
 mute_shared_soul_step()
 
 -- True when this card lives in a shop/pack area and should appear gift-wrapped.
 -- Uses card.area (set in the update loop) so it's always current for hover checks.
-local function is_wrapped(card)
+is_wrapped = function(card)
     -- Debug override (DebugPlus `war wrap`): force the wrap anywhere, so the
     -- sprites can be checked without waiting for a real shop roll.
     if card._war_xmas_force then return true end
-    if not (WAR.GAME and WAR.GAME.active) then return false end
-    if WAR.LOBBY.config.ruleset ~= 'xmas' then return false end
+    local _, ruleset = WAR.active_pair()
+    if ruleset ~= 'xmas' then return false end
     local area = card.area
     if area ~= G.shop_jokers and area ~= G.shop_booster and area ~= G.pack_cards then return false end
     local ignored = WAR.RULESETS['xmas'].ignoredSets
@@ -155,8 +176,76 @@ end
 -- badge at the bottom), then restores the original AUT.
 -- card.config.center is never touched by the wrap system so get_type_colour
 -- and the rarity badge read the real joker/consumable values correctly.
+
+-- When xmas_extra_info is on, replace the wrap name with the real card name
+-- but obscure most of its characters: each non-space character has a seeded
+-- 1-in-5 chance to remain visible, everything else becomes '_'.
+-- At least 1/4 of the total name length is always revealed (deterministically:
+-- hidden characters are topped-up in ascending order of their random value, so
+-- the "closest-to-visible" ones are uncovered first).
+-- The result is cached on the card as _war_xmas_hint so the same pattern is
+-- shown on every hover without touching global RNG state again.
+local function obscure_name(center_key, display_name)
+    if not display_name or display_name == '' then return '?' end
+    local n       = #display_name
+    local min_vis = math.ceil(n / 4)
+
+    -- Assign a deterministic random value to every non-space position.
+    local slots = {}
+    local out   = {}
+    for i = 1, n do
+        local ch = display_name:sub(i, i)
+        if ch == ' ' then
+            out[i] = ' '
+        else
+            local r = pseudorandom(pseudoseed(center_key .. 'xmas_hint' .. i))
+            out[i]  = '_'
+            slots[#slots + 1] = { i = i, ch = ch, r = r }
+        end
+    end
+
+    -- First pass: 1-in-5 base reveal.
+    local shown = n - #slots  -- spaces always count as "shown"
+    for _, s in ipairs(slots) do
+        if s.r < 0.2 then
+            out[s.i] = s.ch
+            shown = shown + 1
+        end
+    end
+
+    -- Second pass: top up to the minimum by revealing the hidden characters
+    -- with the smallest r values (i.e. closest to the reveal threshold).
+    if shown < min_vis then
+        local hidden = {}
+        for _, s in ipairs(slots) do
+            if out[s.i] == '_' then hidden[#hidden + 1] = s end
+        end
+        table.sort(hidden, function(a, b) return a.r < b.r end)
+        for _, s in ipairs(hidden) do
+            if shown >= min_vis then break end
+            out[s.i] = s.ch
+            shown = shown + 1
+        end
+    end
+
+    return table.concat(out)
+end
+
 local function wrapped_h_popup_def(card)
     local name  = localize('war_rs_xmas_cardName')
+    -- Extra Info: show the real card name with most characters obscured.
+    -- The hint is computed once and cached on the card so hovering repeatedly
+    -- always shows the same pattern and doesn't disturb global RNG state.
+    if WAR.option_value("xmas_extra_info") or card._war_xmas_extra_info then
+        local center = card.config and card.config.center
+        if center and center.key and center.name then
+            if card._war_xmas_hint_key ~= center.key then
+                card._war_xmas_hint_key = center.key
+                card._war_xmas_hint     = obscure_name(center.key .. tostring(card), center.name)
+            end
+            name = card._war_xmas_hint
+        end
+    end
     local lines = localize('war_rs_xmas_cardDesc')
     if type(lines) ~= 'table' then lines = {tostring(lines or '')} end
 
@@ -275,7 +364,10 @@ end
 
 WAR.RULESETS['xmas'].unwrap_card = function(card)
     if type(card) ~= 'table' or not card.children then return false end
-    card._war_xmas_force = nil
+    card._war_xmas_force      = nil
+    card._war_xmas_extra_info = nil
+    card._war_xmas_hint_key   = nil
+    card._war_xmas_hint       = nil
     unwrap_sprites(card)
     return true
 end

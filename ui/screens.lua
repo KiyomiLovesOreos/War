@@ -10,11 +10,17 @@ function create_UIBox_main_menu_buttons()
     return menu
 end
 
+-- Owned by the selection screens below; the play menu needs the gamemode order
+-- because Practice skips the gamemode step.
+local war_gm_list, war_rs_list
+
 function G.UIDEF.war_play_options()
     return create_UIBox_generic_options({
         contents = {
             UIBox_button({ label={localize('war_single_player')}, button="war_singleplayer",
                            colour=G.C.BLUE,  minw=5, minh=0.8 }),
+            UIBox_button({ label={localize('war_practice')},      button="war_practice",
+                           colour=G.C.ORANGE, minw=5, minh=0.8 }),
             UIBox_button({ label={localize('war_online')},        button="war_online",
                            colour=G.C.GREEN, minw=5, minh=0.8 }),
         },
@@ -23,10 +29,25 @@ end
 
 function G.FUNCS.war_play(e)       WAR.UI.open(G.UIDEF.war_play_options()) end
 function G.FUNCS.war_singleplayer(e)
+    WAR.PRACTICE.picking = false
     G.FUNCS.exit_overlay_menu()
     G.FUNCS.setup_run(e)
 end
-function G.FUNCS.war_online(e)     WAR.UI.open(G.UIDEF.war_private_options()) end
+-- Practice Mode: a solo run under a ruleset. The gamemode is not a choice here
+-- (practice always plays the vanilla one), so this goes straight to the
+-- rulesets. Nothing is sent to the relay and no lobby is made.
+function G.FUNCS.war_practice(e)
+    local gms = war_gm_list()
+    local gm  = (gms[1] and gms[1].key) or "vanilla"
+    WAR.PRACTICE.picking  = true
+    WAR.UI._sel_gamemode  = gm
+    WAR.UI._sel_ruleset   = nil
+    WAR.UI.open(G.UIDEF.war_ruleset_select(gm))
+end
+function G.FUNCS.war_online(e)
+    WAR.PRACTICE.picking = false
+    WAR.UI.open(G.UIDEF.war_private_options())
+end
 function G.FUNCS.war_private(e)    WAR.UI.open(G.UIDEF.war_private_options()) end
 
 function G.UIDEF.war_private_options()
@@ -138,8 +159,8 @@ WAR.UI._sel_gamemode = nil
 WAR.UI._sel_ruleset  = nil
 
 -- Ordered display list of gamemodes
-local function war_gm_list()
-    local keys = {"vanilla"}   -- add new gamemode keys here in desired display order
+function war_gm_list()
+    local keys = {"vanilla", "attrition"}   -- add new gamemode keys here in desired display order
     local out = {}
     for _, k in ipairs(keys) do
         if WAR.GAMEMODES[k] then out[#out+1] = WAR.GAMEMODES[k] end
@@ -147,15 +168,34 @@ local function war_gm_list()
     return out
 end
 
+-- Ruleset display order: Standard is always the top entry, Packaged always the
+-- bottom, everything else alphabetical — so a new ruleset lands in the middle
+-- without an edit here.
+local RS_FIRST, RS_LAST = "standard", "packaged"
+local function war_rs_rank(key)
+    if key == RS_FIRST then return 1 end
+    if key == RS_LAST  then return 3 end
+    return 2
+end
+
 -- Ordered list of rulesets available for a given gamemode
-local function war_rs_list(gm_key)
+function war_rs_list(gm_key)
     local gm = WAR.GAMEMODES[gm_key]
     if not gm then return {} end
     local out = {}
     local blacklist = gm.rulesetBlacklist or {}
-    for i, k in pairs(WAR.RULESETS or {}) do
-        if not blacklist[k] then out[#out+1] = WAR.RULESETS[i] end
+    local keys = {}
+    for k in pairs(WAR.RULESETS or {}) do
+        if not blacklist[k] and not (WAR.RULESETS[k] and WAR.RULESETS[k].hidden) then keys[#keys+1] = k end
     end
+    -- pairs() order is per-client hash order; the sort also keeps the list in
+    -- the same place every time the screen is rebuilt.
+    table.sort(keys, function(a, b)
+        local ra, rb = war_rs_rank(a), war_rs_rank(b)
+        if ra ~= rb then return ra < rb end
+        return a < b
+    end)
+    for _, k in ipairs(keys) do out[#out+1] = WAR.RULESETS[k] end
     return out
 end
 
@@ -184,6 +224,12 @@ local function war_info_panel(nodes)
             { n=G.UIT.C, config={ align="tm", minw=6.0 }, nodes=nodes },
         }},
     }}
+end
+
+-- Action button for the info panel: one padded row each. Stacked straight into
+-- the column they sit flush against each other.
+local function war_panel_button(args)
+    return { n=G.UIT.R, config={ align="cm", padding=0.08 }, nodes={ UIBox_button(args) }}
 end
 
 local function war_do_create_with_config()
@@ -232,13 +278,13 @@ function G.UIDEF.war_gamemode_select(sel_key)
         local desc = type(predesc) == "table" and predesc or {predesc or ""}
         for _, line in ipairs(desc) do
             right_nodes[#right_nodes+1] = { n=G.UIT.R, config={ align="cm", padding=0.04 }, nodes={
-                { n=G.UIT.T, config={ text=line, scale=0.38, colour=G.C.UI.TEXT_LIGHT }},
+                { n=G.UIT.T, config={ text=line or "", scale=0.38, colour=G.C.UI.TEXT_LIGHT }},
                 -- pretty sure this'll crash if theres a table in the desc bt whatever
             }}
         end
     end
     right_nodes[#right_nodes+1] = { n=G.UIT.R, config={ align="cm", minh=0.4 }, nodes={} }
-    right_nodes[#right_nodes+1] = UIBox_button({
+    right_nodes[#right_nodes+1] = war_panel_button({
         label={confirm_label}, button="war_confirm_gamemode",
         colour=G.C.BLUE, minw=6.2, minh=0.8, scale=0.48,
     })
@@ -254,6 +300,7 @@ function G.UIDEF.war_gamemode_select(sel_key)
 end
 
 function G.FUNCS.war_open_gamemode_select(e)
+    WAR.PRACTICE.picking = false
     WAR.UI._sel_gamemode = nil
     WAR.UI._sel_ruleset  = nil
     WAR.LOBBY.config.gamemode = nil
@@ -345,8 +392,9 @@ end
 -- Rows for every non-empty category, gamemode bans first.
 function WAR.UI.bans_panel(gm_key, rs_key)
     -- Sync option-driven modifiers (e.g. no_boss_effects) so they're included
-    -- in the resolved results regardless of when the tab is opened.
-    WAR.sync_option_modifiers(WAR.LOBBY and WAR.LOBBY.config)
+    -- in the resolved results regardless of when the tab is opened. A practice
+    -- run has no lobby options, so it resolves without any modifier.
+    WAR.sync_option_modifiers(WAR.PRACTICE.picking and {} or (WAR.LOBBY and WAR.LOBBY.config))
     local gm = WAR.resolve_gamemode(gm_key)
     local rs = WAR.resolve_ruleset(rs_key)
     local out = {}
@@ -360,7 +408,7 @@ function WAR.UI.bans_panel(gm_key, rs_key)
         end
         if #keys > 0 then
             out[#out+1] = { n=G.UIT.R, config={ align="cl", padding=0.04 }, nodes={
-                { n=G.UIT.T, config={ text=localize(cat.label), scale=0.34,
+                { n=G.UIT.T, config={ text=localize(cat.label) or "", scale=0.34,
                     colour=G.C.ORANGE, shadow=true }},
             }}
             local shown = math.min(#keys, BAN_MAX_SHOW)
@@ -443,22 +491,32 @@ function G.UIDEF.war_ruleset_select(gm_key, sel_key)
         local desc = type(predesc) == "table" and predesc or {predesc or ""}
         for _, line in ipairs(desc) do
             right_nodes[#right_nodes+1] = { n=G.UIT.R, config={ align="cm", padding=0.04 }, nodes={
-                { n=G.UIT.T, config={ text=line, scale=0.38, colour=G.C.UI.TEXT_LIGHT }},
+                { n=G.UIT.T, config={ text=line or "", scale=0.38, colour=G.C.UI.TEXT_LIGHT }},
             }}
         end
     end
     right_nodes[#right_nodes+1] = { n=G.UIT.R, config={ align="cm", minh=0.4 }, nodes={} }
-    right_nodes[#right_nodes+1] = UIBox_button({
+    right_nodes[#right_nodes+1] = war_panel_button({
         label={localize('war_view_bans')}, button="war_open_bans",
         colour=G.C.ORANGE, minw=6.2, minh=0.62, scale=0.4,
     })
-    right_nodes[#right_nodes+1] = UIBox_button({
-        label={localize('war_create_lobby')}, button="war_confirm_ruleset",
+    -- Practice is the only flow with no lobby to open the settings popup from,
+    -- so the pair's own options are offered here instead.
+    if WAR.PRACTICE.picking and #WAR.layer_options(gm_key, sel and sel.key) > 0 then
+        right_nodes[#right_nodes+1] = war_panel_button({
+            label={localize('war_options')}, button="war_practice_options",
+            colour=G.C.ORANGE, minw=6.2, minh=0.62, scale=0.4,
+        })
+    end
+    right_nodes[#right_nodes+1] = war_panel_button({
+        label={localize(WAR.PRACTICE.picking and 'war_practice_select' or 'war_create_lobby')},
+        button="war_confirm_ruleset",
         colour=G.C.BLUE, minw=6.2, minh=0.8, scale=0.48,
     })
 
     return create_UIBox_generic_options({
-        back_func = "war_back_to_gamemodes",
+        -- Practice has no gamemode step to go back to.
+        back_func = WAR.PRACTICE.picking and "war_play" or "war_back_to_gamemodes",
         contents = {
             { n=G.UIT.C, config={ align="tm", minw=3.4, padding=0.1 }, nodes=left },
             { n=G.UIT.B, config={ w=0.2, h=0.1 }},
@@ -489,12 +547,28 @@ function G.FUNCS.war_confirm_ruleset(e)
     local gm  = WAR.GAMEMODES[WAR.UI._sel_gamemode]
     local rs  = WAR.RULESETS[WAR.UI._sel_ruleset]
     if not gm then return end
+    if WAR.PRACTICE.picking then
+        -- Solo: the pair rides on the run itself, no lobby is created for it.
+        WAR.PRACTICE.pending = {
+            gamemode = gm.key,
+            ruleset  = rs and rs.key,
+            options  = WAR.PRACTICE.options,
+        }
+        G.FUNCS.war_open_practice_run_setup(e)
+        return
+    end
     WAR.LOBBY.config.gamemode      = gm.key
     WAR.LOBBY.config.ruleset       = rs and rs.key
     -- The gamemode only supplies the starting point; a host who picked an ante
     -- in the lobby keeps it when they come back through this screen.
     if not WAR.LOBBY.config.pvp_ante_set then
         WAR.LOBBY.config.pvp_start_ante = gm.pvp_start_ante or 3
+    end
+    -- On The Clock requires the timer to be on; default to 60 when the host
+    -- had it off (a valid choice for every other ruleset).
+    if rs and rs.key == "on_the_clock" then
+        local t = tonumber(WAR.LOBBY.config.timer_seconds) or 0
+        if t <= 0 then WAR.LOBBY.config.timer_seconds = 60 end
     end
     war_do_create_with_config()
 end

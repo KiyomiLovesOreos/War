@@ -226,8 +226,23 @@ MSG_MAX       = 65536
 TOKEN_TTL     = 60 * 60 * 24 * 30  # 30 days
 SESSION_CAP   = 1
 PING_INTERVAL = 15    # seconds between heartbeat pings sent to each client
-PONG_TIMEOUT  = 10    # seconds to wait for pong before treating connection as dead
+PONG_TIMEOUT  = 20    # seconds to wait for pong before treating connection as dead
 HOST_TTL      = 60    # seconds to hold a lobby after the host drops (reconnect window)
+GRACE_SECS    = int(os.environ.get("WAR_GRACE_SECS", "60"))  # override for testing: WAR_GRACE_SECS=3
+
+# Attrition gamemode: HP damage per order-of-magnitude score difference.
+# Must match SCALE in gamemodes/attrition.lua.
+ATTRITION_HP_SCALE = 10
+# Fixed HP cost when the blind timer expires in an Attrition match.
+ATTRITION_TIMER_DAMAGE = 20
+
+def is_attrition(lobby):
+    return lobby.get('options', {}).get('gamemode') == 'attrition'
+
+def attrition_pvp_damage(winner_log, loser_log):
+    """HP damage dealt to the PvP loser based on log-score difference."""
+    diff = max(0.0, winner_log - loser_log)
+    return max(1, int(diff * ATTRITION_HP_SCALE))
 
 DB_PATH = os.environ.get("WAR_DB", "/opt/war.db")
 
@@ -433,6 +448,14 @@ def new_game_state():
         '_blind_fired':            False,
         '_host_best':              0.0,
         '_guest_best':             0.0,
+        # Mid-game reconnect grace window
+        '_grace_role':             None,   # role of the dropped player
+        '_grace_start':            None,
+        '_grace_paused':           False,
+        '_grace_pause_at':         None,
+        '_grace_elapsed_paused':   0,
+        '_grace_task':             None,
+        '_grace_paused_timer':     False,  # True if grace froze the blind timer
     }
 
 # state
@@ -693,6 +716,193 @@ async def end_match(lobby, winner_role):
     if winner_w: await send(winner_w, winner_msg)
     if loser_w:  await send(loser_w,  loser_msg)
 
+# ── Mid-game reconnect grace window ──────────────────────────────────────────
+# When a player drops during a live match, the relay holds the lobby for
+# GRACE_SECS rather than closing it immediately. The still-connected player
+# sees a countdown and can pause it. If the dropped player reconnects in time
+# the blind timer is restored and play continues; if not, the present player
+# wins.
+
+async def _grace_pause_blind_timer(lobby):
+    """Freeze the blind clock for the duration of the grace window."""
+    task = lobby.get('_blind_timer_task')
+    if not task or task.done():
+        return
+    if lobby.get('_timer_paused'):
+        return
+    elapsed   = time.time() - (lobby.get('_timer_start') or time.time())
+    remaining = max(0.0, (lobby.get('_timer_secs') or 0) - elapsed)
+    task.cancel()
+    lobby.pop('_blind_timer_task', None)
+    lobby['_timer_paused']           = True
+    lobby['_timer_paused_remaining'] = remaining
+    lobby['_grace_paused_timer']     = True
+    late_role = lobby.get('_timer_late_role')
+    # Only the still-connected player receives this.
+    await _broadcast_blind_timer(lobby, math.ceil(remaining), late_role, paused=True)
+    log.info(f"lobby {lobby.get('_code','?')} blind timer paused for grace, {remaining:.1f}s remaining")
+
+async def start_reconnect_grace(lobby, dropped_role):
+    code         = lobby.get('_code', '?')
+    waiting_role = get_enemy_role(dropped_role)
+    waiting_w    = lobby.get(waiting_role)
+
+    lobby['_grace_role']           = dropped_role
+    lobby['_grace_start']          = time.time()
+    lobby['_grace_paused']         = False
+    lobby['_grace_pause_at']       = None
+    lobby['_grace_elapsed_paused'] = 0
+
+    await _grace_pause_blind_timer(lobby)
+
+    if waiting_w:
+        await send(waiting_w, {'action': 'peer_disconnected', 'countdown': GRACE_SECS})
+
+    task = asyncio.ensure_future(_grace_coro(lobby, code, dropped_role))
+    lobby['_grace_task'] = task
+    log.info(f"lobby {code} grace started for {dropped_role} ({GRACE_SECS}s)")
+
+async def _grace_coro(lobby, code, dropped_role):
+    try:
+        while True:
+            await asyncio.sleep(1)
+            if lobbies.get(code) is not lobby:
+                return   # lobby gone
+            if lobby.get('_grace_role') != dropped_role:
+                return   # reconnected
+            if lobby.get('_grace_paused'):
+                continue
+            if _grace_remaining(lobby) <= 0:
+                break
+    except asyncio.CancelledError:
+        return
+    finally:
+        lobby.pop('_grace_task', None)
+
+    if lobby.get('_grace_role') == dropped_role:
+        log.info(f"lobby {code} grace expired for {dropped_role}")
+        lobby['_grace_role'] = None
+        waiting_role = get_enemy_role(dropped_role)
+        waiting_w    = lobby.get(waiting_role)
+        if waiting_w:
+            await send(waiting_w, {'action': 'stopGame', 'cause': 'timeout'})
+        await end_match(lobby, waiting_role)
+
+async def handle_rejoin_match(writer, msg):
+    code  = (msg.get('code') or '').upper().strip()
+    lobby = lobbies.get(code)
+    info  = clients.get(writer, {})
+
+    if not lobby:
+        await send(writer, {'action': 'error', 'reason': 'no_lobby'})
+        return
+
+    grace_role = lobby.get('_grace_role')
+    if not grace_role:
+        await send(writer, {'action': 'error', 'reason': 'no_lobby'})
+        return
+
+    # Only the player who dropped can reclaim their slot.
+    id_key = f'{grace_role}_user_id'
+    if not info.get('user_id') or info['user_id'] != lobby.get(id_key):
+        await send(writer, {'action': 'error', 'reason': 'no_lobby'})
+        return
+
+    # Cancel the grace countdown.
+    task = lobby.pop('_grace_task', None)
+    if task and not task.done():
+        task.cancel()
+    lobby['_grace_role']           = None
+    lobby['_grace_paused']         = False
+    lobby['_grace_pause_at']       = None
+    lobby['_grace_elapsed_paused'] = 0
+
+    # Restore the writer into the lobby slot.
+    lobby[grace_role] = writer
+    clients[writer] = {**clients[writer], 'code': code, 'role': grace_role}
+    if msg.get('mod_version'):   clients[writer]['mod_version']   = msg['mod_version']
+    if msg.get('smods_version'): clients[writer]['smods_version'] = msg['smods_version']
+
+    waiting_role = get_enemy_role(grace_role)
+    waiting_w    = lobby.get(waiting_role)
+
+    # Resume the blind timer if grace froze it, then tell both clients.
+    if lobby.pop('_grace_paused_timer', False) and lobby.get('_timer_paused'):
+        remaining = lobby.get('_timer_paused_remaining') or 0
+        late_role = lobby.get('_timer_late_role')
+        lobby['_timer_paused']           = False
+        lobby['_timer_paused_remaining'] = None
+        if remaining > 0:
+            lobby['_timer_start']       = time.time()
+            lobby['_timer_secs']        = remaining
+            lobby['_blind_timer_task']  = asyncio.create_task(
+                _blind_timer_coro(lobby, late_role, remaining)
+            )
+            await _broadcast_blind_timer(lobby, math.ceil(remaining), late_role)
+        else:
+            await _broadcast_blind_timer(lobby, 0)
+
+    # State snapshot for the reconnecting client.
+    timer_secs   = 0
+    timer_mine   = False
+    timer_paused = False
+    bt_task = lobby.get('_blind_timer_task')
+    if bt_task and not bt_task.done():
+        t_elapsed    = time.time() - (lobby.get('_timer_start') or time.time())
+        timer_secs   = max(0, math.ceil((lobby.get('_timer_secs') or 0) - t_elapsed))
+        timer_mine   = (lobby.get('_timer_late_role') == grace_role)
+        timer_paused = lobby.get('_timer_paused', False)
+    elif lobby.get('_timer_paused'):
+        timer_secs   = max(0, math.ceil(lobby.get('_timer_paused_remaining') or 0))
+        timer_mine   = (lobby.get('_timer_late_role') == grace_role)
+        timer_paused = True
+
+    await send(writer, {
+        'action':        'rejoin_match',
+        'host_lives':    lobby.get('host_lives', 0),
+        'guest_lives':   lobby.get('guest_lives', 0),
+        'in_pvp_blind':  lobby.get('_in_pvp_blind', False),
+        'timer_secs':    timer_secs,
+        'timer_is_mine': timer_mine,
+        'timer_paused':  timer_paused,
+    })
+    if waiting_w:
+        await send(waiting_w, {'action': 'peer_reconnected'})
+    log.info(f"lobby {code} {grace_role} rejoined mid-match")
+
+async def handle_pause_reconnect_timer(lobby, role):
+    if not lobby.get('_grace_role'):
+        return   # no grace window active
+    if lobby.get('_grace_role') == role:
+        return   # the dropped player can't pause their own countdown
+    if lobby.get('_grace_paused'):
+        return
+    lobby['_grace_paused']   = True
+    lobby['_grace_pause_at'] = time.time()
+    remaining = math.ceil(_grace_remaining(lobby))
+    w = lobby.get(role)
+    if w:
+        await send(w, {'action': 'reconnect_timer_paused', 'remaining': remaining})
+    log.info(f"lobby {lobby.get('_code','?')} reconnect timer paused by {role}, ~{remaining}s remaining")
+
+async def handle_resume_reconnect_timer(lobby, role):
+    if not lobby.get('_grace_role'):
+        return
+    if lobby.get('_grace_role') == role:
+        return
+    if not lobby.get('_grace_paused'):
+        return
+    pause_at = lobby.get('_grace_pause_at')
+    if pause_at is not None:
+        lobby['_grace_elapsed_paused'] = lobby.get('_grace_elapsed_paused', 0) + (time.time() - pause_at)
+    lobby['_grace_paused']   = False
+    lobby['_grace_pause_at'] = None
+    remaining = math.ceil(_grace_remaining(lobby))
+    w = lobby.get(role)
+    if w:
+        await send(w, {'action': 'reconnect_timer_resumed', 'remaining': remaining})
+    log.info(f"lobby {lobby.get('_code','?')} reconnect timer resumed by {role}, ~{remaining}s remaining")
+
 # lobby management
 
 async def handle_create(writer, msg):
@@ -779,7 +989,7 @@ async def handle_join(writer, msg):
 
 # game state helpers
 
-async def lose_life(lobby, role, cause='round'):
+async def lose_life(lobby, role, cause='round', amount=1):
     # already at zero — a timer death and round-resolution can both fire
     # and use separate blockers, so without this lives can go negative
     if lobby.get(f'{role}_lives', 1) <= 0:
@@ -787,7 +997,7 @@ async def lose_life(lobby, role, cause='round'):
     blocker_key = f'{role}_round_lives_blocker' if cause == 'round' else f'{role}_timer_lives_blocker'
     if lobby.get(blocker_key):
         return
-    lobby[f'{role}_lives'] -= 1
+    lobby[f'{role}_lives'] = max(0, lobby[f'{role}_lives'] - amount)
     lobby[blocker_key] = True
     lives = lobby[f'{role}_lives']
 
@@ -882,7 +1092,10 @@ async def handle_start_game(lobby, role, msg):
     # played one out.
     lobby['_result_recorded'] = False
 
-    common  = {'action': 'startGame', 'lives': lives}
+    common  = {'action': 'startGame', 'lives': lives,
+               'gamemode': opts.get('gamemode', 'vanilla'),
+               'ruleset':  opts.get('ruleset',  'standard'),
+               'layer_options': opts.get('layer_options', {})}
     host_w  = lobby.get('host')
     guest_w = lobby.get('guest')
 
@@ -957,13 +1170,26 @@ def _clear_timer_pause(lobby):
     lobby['_timer_paused']           = False
     lobby['_timer_paused_remaining'] = None
 
+def _grace_remaining(lobby):
+    start = lobby.get('_grace_start')
+    if start is None:
+        return 0.0
+    paused   = lobby.get('_grace_elapsed_paused', 0)
+    pause_at = lobby.get('_grace_pause_at')
+    if pause_at is not None:
+        paused += time.time() - pause_at
+    return max(0.0, GRACE_SECS - (time.time() - start - paused))
+
 async def _blind_timer_coro(lobby, late_role, secs):
     try:
         await asyncio.sleep(secs)
         if lobby.get(f'{late_role}_ready_blind'):
             return  # second player readied just in time
-        await lose_life(lobby, late_role, cause='timer')
-        log.info(f"lobby {lobby['_code']} blind timer: {late_role} lost a life ({lobby.get(f'{late_role}_lives', 0)} remaining)")
+        await lose_life(lobby, late_role, cause='timer',
+                        amount=ATTRITION_TIMER_DAMAGE if is_attrition(lobby) else 1)
+        log.info(f"lobby {lobby['_code']} blind timer: {late_role} lost"
+                 f" {'HP' if is_attrition(lobby) else 'a life'}"
+                 f" ({lobby.get(f'{late_role}_lives', 0)} remaining)")
         # If that life was the last one, end the game now (end_match refuses a
         # second send if the match already ended some other way).
         if lobby.get(f'{late_role}_lives', 1) <= 0:
@@ -1009,7 +1235,8 @@ async def handle_resume_timer(lobby, role, msg):
     lobby['_timer_paused']           = False
     lobby['_timer_paused_remaining'] = None
     if remaining <= 0:
-        await lose_life(lobby, late_role, cause='timer')
+        await lose_life(lobby, late_role, cause='timer',
+                        amount=ATTRITION_TIMER_DAMAGE if is_attrition(lobby) else 1)
         await _broadcast_blind_timer(lobby, 0)
         if lobby.get(f'{late_role}_lives', 1) <= 0:
             await end_match(lobby, get_enemy_role(late_role))
@@ -1243,7 +1470,8 @@ async def resolve_pvp(lobby):
     winner_role = 'host' if hls > gls else 'guest'
     loser_role  = get_enemy_role(winner_role)
 
-    await lose_life(lobby, loser_role, 'round')
+    damage = attrition_pvp_damage(hls, gls) if is_attrition(lobby) else 1
+    await lose_life(lobby, loser_role, 'round', amount=damage)
 
     if lobby[f'{loser_role}_lives'] <= 0:
         await end_match(lobby, winner_role)
@@ -1341,7 +1569,8 @@ async def handle_fail_round(lobby, role, msg):
         # Explicit 0: a paused clock has no task to do this from its finally.
         await _broadcast_blind_timer(lobby, 0)
 
-    await lose_life(lobby, role, 'round')
+    damage = max(1, int(msg.get('damage', 1))) if is_attrition(lobby) else 1
+    await lose_life(lobby, role, 'round', amount=damage)
 
     if lobby[f'{role}_lives'] <= 0:
         await end_match(lobby, get_enemy_role(role))
@@ -1382,7 +1611,7 @@ async def handle_lobby_options(lobby, role, msg):
     for key in ('lives', 'seed', 'back', 'stake', 'challenge', 'gamemode', 'ruleset',
                 'death_on_round_loss', 'hide_score_until_played', 'pvp_start_ante',
                 'comeback_gold', 'timer_seconds', 'pvp_boss_effects', 'sleeve',
-                'weeworld_showman', 'decksmith', 'printer', 'pages',
+                'weeworld_showman', 'layer_options', 'decksmith', 'printer', 'pages',
                 'same_deck', 'same_seed'):
         if key in msg:
             lobby['options'][key] = msg[key]
@@ -1449,6 +1678,11 @@ RELAY_ACTIONS = {'hello', 'chat', 'modData'}
 
 async def dispatch(writer, msg):
     action = msg.get('action')
+    # Any message from the client proves the connection is alive.
+    # Reset the heartbeat flag so a brief stall doesn't kill a healthy session.
+    info = clients.get(writer)
+    if info is not None:
+        info['_waiting_pong'] = False
 
     # auth
     if   action == 'register':      await handle_register(writer, msg)
@@ -1468,6 +1702,7 @@ async def dispatch(writer, msg):
     elif action == 'create':        await handle_create(writer, msg)
     elif action == 'join':          await handle_join(writer, msg)
     elif action == 'rejoin_host':   await handle_rejoin_host(writer, msg)
+    elif action == 'rejoin_match':  await handle_rejoin_match(writer, msg)
     elif action == 'forfeit':
         await handle_forfeit(writer)
     elif action == 'leave':
@@ -1480,10 +1715,15 @@ async def dispatch(writer, msg):
             role    = info.get('role')
             in_game = lobby.get('is_in_game', False)
             if in_game:
-                # Mid-game leave: notify peer, stop the game, close lobby.
+                # Mid-game leave: notify peer, record the result, close lobby.
+                # Cancel any running grace coro so it doesn't try to end a closed match.
+                grace_task = lobby.pop('_grace_task', None)
+                if grace_task and not grace_task.done():
+                    grace_task.cancel()
+                lobby['_grace_role'] = None
                 await broadcast(lobby, {'action': 'peer_left'}, exclude=writer)
-                await broadcast(lobby, {'action': 'stopGame'}, exclude=writer)
-                del lobbies[code]
+                await end_match(lobby, get_enemy_role(role))
+                lobbies.pop(code, None)
                 log.info(f"lobby {code} closed (role={role} in_game, left)")
             elif role == 'host':
                 guest_writer = lobby.get('guest')
@@ -1505,7 +1745,7 @@ async def dispatch(writer, msg):
                     log.info(f"lobby {code} host left, guest promoted to host")
                 else:
                     # No guest — close the empty lobby.
-                    del lobbies[code]
+                    lobbies.pop(code, None)
                     log.info(f"lobby {code} closed (host left, no guest)")
             else:
                 # Guest leaves: notify host, keep lobby open for a new guest.
@@ -1516,7 +1756,7 @@ async def dispatch(writer, msg):
                 await broadcast(lobby, {'action': 'peer_left'}, exclude=writer)
                 remaining = lobby.get('host') is not None
                 if not remaining:
-                    del lobbies[code]
+                    lobbies.pop(code, None)
                     log.info(f"lobby {code} closed (empty after guest left)")
                 else:
                     log.info(f"lobby {code} guest left, lobby held")
@@ -1543,12 +1783,30 @@ async def dispatch(writer, msg):
         lobby = lobbies.get(info.get('code'))
         if not lobby: return
         await handle_guest_choices(lobby, info['role'], msg)
+    # reconnect timer pause/resume (waiting player controls the grace countdown)
+    elif action == 'pauseReconnectTimer':
+        info  = clients.get(writer)
+        if not info: return
+        lobby = lobbies.get(info.get('code'))
+        if not lobby: return
+        await handle_pause_reconnect_timer(lobby, info['role'])
+    elif action == 'resumeReconnectTimer':
+        info  = clients.get(writer)
+        if not info: return
+        lobby = lobbies.get(info.get('code'))
+        if not lobby: return
+        await handle_resume_reconnect_timer(lobby, info['role'])
     # game actions
     elif action in RELAY_ACTIONS:
         info  = clients.get(writer)
         if not info: return
         lobby = lobbies.get(info.get('code'))
         if not lobby: return
+        if action == 'modData':
+            data_bytes = len(json.dumps(msg.get('data')).encode())
+            if data_bytes > 4096:
+                await send(writer, {'action': 'error', 'reason': 'mod_data_too_large'})
+                return
         msg['_from'] = info['role']
         await broadcast(lobby, msg, exclude=writer)
     elif action in ('startGame', 'readyBlind', 'unreadyBlind', 'playHand',
@@ -1589,6 +1847,11 @@ async def handle_set_lives(lobby, role, msg):
                 'skips':     lobby.get(f'{role}_skips', 0),
                 'lives':     lives,
             })
+        # A client-reported death (On The Clock expiry, attrition HP) ends the
+        # match like every other one. Without this the loser sits at zero lives
+        # and no win/loseGame is ever sent.
+        if lives <= 0 and lobby.get('is_in_game'):
+            await end_match(lobby, enemy_role)
     if msg.get('enemy_lives') is not None:
         lobby[f'{enemy_role}_lives'] = max(0, int(msg['enemy_lives']))
         lives = lobby[f'{enemy_role}_lives']
@@ -1735,16 +1998,24 @@ async def disconnect(writer):
     role    = info.get('role')
     in_game = lobby.get('is_in_game', False)
 
-    await broadcast(lobby, {'action': 'peer_left'}, exclude=writer)
     if in_game:
-        await broadcast(lobby, {'action': 'stopGame'}, exclude=writer)
-        # pop, not del: the awaits above yield, so the other player's disconnect
-        # can drop the same lobby first and a del here raises KeyError out of
-        # handle_client's finally (skipping writer.close()).
-        if lobbies.pop(code, None) is not None:
-            log.info(f"lobby {code} closed (role={role} in_game)")
+        # Null the slot before yielding so broadcast() can't reach a dead writer
+        # and handle_rejoin_match knows the slot is free.
+        if role == 'host' and lobby.get('host') is writer:
+            lobby['host'] = None
+        elif role == 'guest' and lobby.get('guest') is writer:
+            lobby['guest'] = None
+        await broadcast(lobby, {'action': 'peer_left'}, exclude=writer)
+        # Other player already in a grace window → both are gone, close.
+        if lobby.get('_grace_role') is not None:
+            if lobbies.pop(code, None) is not None:
+                log.info(f"lobby {code} closed (both players dropped mid-game)")
+            return
+        # First drop: hold the lobby and start the reconnect window.
+        await start_reconnect_grace(lobby, role)
         return
 
+    await broadcast(lobby, {'action': 'peer_left'}, exclude=writer)
     if role == 'guest':
         if lobby.get('guest') is writer:
             lobby['guest'] = None

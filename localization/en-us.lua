@@ -155,6 +155,7 @@ return {
             war_kofi            = "War Kofi Page", -- unused currently
             war_discord         = "Join Discord",
             war_single_player   = "Single Player",
+            war_practice        = "Practice Mode",
             war_online          = "Online",
 
             -- Private lobby screens
@@ -169,6 +170,7 @@ return {
             war_gamemodes             = "Gamemodes",
             war_rulesets              = "Rulesets",
             war_next                  = "Next",
+            war_practice_select       = "SELECT RUN",
 
             -- Gamemode: Vanilla
             war_gm_vanilla_name   = "Vanilla",
@@ -177,6 +179,16 @@ return {
                 "Boss blinds become PvP rounds",
                 "starting from Ante 3.",
                 "Score fewer chips to lose a life.",
+            },
+
+            -- Gamemode: Attrition
+            war_gm_attrition_name = "Attrition",
+            war_gm_attrition_desc = {
+                "HP replaces lives.",
+                "Fail a blind: lose HP based on",
+                "how far you missed the target.",
+                "PvP: the loser takes HP damage",
+                "based on the score gap.",
             },
 
             -- Ruleset: Standard
@@ -188,6 +200,22 @@ return {
             war_rs_weeworld_desc   = {
                 "Removes majority of all",
                 "Jokers, Consumables, Booster Packs and Tags"
+            },
+
+            -- Ruleset: On The Clock
+            war_rs_on_the_clock_name = "On The Clock",
+            war_rs_on_the_clock_desc = {
+                "A persistent timer ticks throughout the match.",
+                "Enter or skip a blind to earn more time.",
+                "If it runs out, you lose a life and it resets.",
+                "Timer pauses during PvP blinds.",
+            },
+
+            -- Ruleset: Rushdown
+            war_rs_rushdown_name   = "Rushdown",
+            war_rs_rushdown_desc   = {
+                "All Small and Big Blinds",
+                "must be skipped.",
             },
 
             -- Ruleset: Packaged
@@ -245,8 +273,11 @@ return {
             war_tab_icons_special     = "Special",
             war_tab_general           = "General",
             war_tab_gameplay          = "Gameplay",
+            war_tab_ruleset           = "Ruleset",
             war_tab_bans              = "Bans",
             war_opt_lives             = "Starting Lives",
+            war_opt_starting_hp       = "Starting HP",
+            war_btn_reset_hp          = "Reset",
             war_opt_timer             = "Timer",
             war_opt_boss_effects      = "PvP Boss Effects",
             war_opt_pvp_ante          = "PvP Start Ante",
@@ -254,6 +285,7 @@ return {
             war_opt_hide_score        = "Turn Order in PvP",
             war_opt_comeback_gold     = "Comeback Bonus",
             war_opt_showman           = "Showman Effect",
+            war_opt_xmas_extra_info   = "Extra Info",
             war_opt_same_deck         = "Same Deck / Stake",
             war_opt_same_seed         = "Same Seed",
             war_cfg_timer_auto        = "Timer Auto Start on Ready Up",
@@ -264,6 +296,8 @@ return {
             -- Ruleset bans
             war_bans_title            = "What this ruleset bans",
             war_view_bans             = "VIEW BANS",
+            war_options               = "OPTIONS",
+            war_practice_options      = "Ruleset Options",
             war_bans_jokers           = "Banned Jokers",
             war_bans_consumables      = "Banned Consumables",
             war_bans_vouchers         = "Banned Vouchers",
@@ -292,6 +326,7 @@ return {
             war_panel_seed            = "Seed",
             war_panel_seed_random     = "Random Seed",
             war_panel_lives_label     = "lives",
+            war_panel_hp_label        = "HP",
             war_panel_timer_off       = "Timer: Off",
             war_panel_timer_label     = "Timer",
             war_timer_off             = "Off",
@@ -312,6 +347,7 @@ return {
 
             -- In-run HUD
             war_hud_lives             = "Lives",
+            war_hud_hp                = "HP",
             war_round_timer           = "Timer",
             war_round_paused          = "Paused",
             war_hud_enemy_score       = "Enemy Score",
@@ -349,6 +385,14 @@ return {
             war_opp_forfeit           = "Opponent forfeited - you win the match.",
             war_forfeit               = "Forfeit",
             war_forfeit_confirm       = "Are You Sure?",
+            war_peer_disconnected     = "Opponent Disconnected",
+            war_reconnecting          = "Reconnecting...",
+            war_reconnect_pause       = "Pause Timer",
+            war_reconnect_resume      = "Resume Timer",
+            war_opp_reconnected       = "Opponent reconnected.",
+            war_reconnect_timeout     = "Opponent failed to reconnect - you win the match.",
+            war_reconnected           = "Reconnected!",
+            war_reconnect_failed      = "Could not reconnect to match.",
 
             -- Server error codes (see WAR.ERROR_KEYS)
             war_err_missing_fields    = "Missing username or password.",
@@ -359,6 +403,7 @@ return {
             war_err_no_user           = "Not logged in.",
             war_err_no_lobby          = "Lobby not found.",
             war_err_lobby_full        = "Lobby is full.",
+            war_err_mod_data_too_large = "Mod data payload too large (4 KB limit).",
 
             -- Decksmith compat (compat/decksmith.lua)
             war_compat_ds_missing     = "Your opponent's deck was built with Decksmith. Install Decksmith to play this match.",

@@ -408,4 +408,183 @@ function G.FUNCS.war_dismiss_message(e)
     G.FUNCS.exit_overlay_menu()
 end
 
+-- ── Mid-game reconnect popups ─────────────────────────────────────────────────
+
+-- Dropped player: compact top-of-screen banner saying "Reconnecting..."
+-- Does not block the game — it sits in the HUD layer.
+
+G.WAR_RECONNECTING_HUD = nil
+WAR.UI._reconnecting_text = { text = localize('war_reconnecting') }
+
+function WAR.UI.show_reconnecting()
+    if G.WAR_RECONNECTING_HUD then return end
+    G.WAR_RECONNECTING_HUD = UIBox({
+        definition = {
+            n=G.UIT.ROOT, config={ align="cm", colour=G.C.BLACK, r=0.1, padding=0.12 },
+            nodes = {{
+                n=G.UIT.R, config={ align="cm" }, nodes = {{
+                    n=G.UIT.O, config={ object=DynaText({
+                        string  = { { ref_table=WAR.UI._reconnecting_text, ref_value="text" } },
+                        colours = { G.C.ORANGE },
+                        scale   = 0.4,
+                        pop_in  = 0,
+                        silent  = true,
+                    }) },
+                }},
+            }},
+        },
+        config = { type="HUD", align="tmi", bond="Glued" },
+    })
+end
+
+function WAR.UI.update_reconnecting(attempt, max)
+    WAR.UI._reconnecting_text.text = localize('war_reconnecting')
+        .. " (" .. attempt .. "/" .. max .. ")"
+end
+
+function WAR.UI.hide_reconnecting()
+    if G.WAR_RECONNECTING_HUD then
+        G.WAR_RECONNECTING_HUD:remove()
+        G.WAR_RECONNECTING_HUD = nil
+    end
+end
+
+-- Waiting player: countdown HUD with a pause/resume button.
+-- Uses ref_table so the DynaText updates live each frame without a rebuild.
+
+G.WAR_PEER_RECONNECT_HUD = nil
+WAR.UI._peer_reconnect   = nil   -- { start, secs, paused, pause_at, elapsed_paused, display }
+
+local function _build_peer_reconnect_hud()
+    local state = WAR.UI._peer_reconnect
+    if not state then return end
+    if G.WAR_PEER_RECONNECT_HUD then
+        G.WAR_PEER_RECONNECT_HUD:remove()
+        G.WAR_PEER_RECONNECT_HUD = nil
+    end
+
+    local btn_label  = state.paused and localize('war_reconnect_resume')
+                                     or  localize('war_reconnect_pause')
+    local btn_action = state.paused and 'war_resume_reconnect_timer'
+                                     or  'war_pause_reconnect_timer'
+
+    G.WAR_PEER_RECONNECT_HUD = UIBox({
+        definition = {
+            n=G.UIT.ROOT, config={ align="cm", colour=G.C.BLACK, r=0.1, padding=0.12 },
+            nodes = {{
+                n=G.UIT.R, config={ align="cm", padding=0.06 }, nodes = {{
+                    n=G.UIT.T, config={
+                        text   = localize('war_peer_disconnected'),
+                        scale  = 0.35, colour=G.C.ORANGE, shadow=true,
+                    },
+                }},
+            }, {
+                n=G.UIT.R, config={ align="cm", padding=0.04 }, nodes = {{
+                    n=G.UIT.T, config={
+                        text   = localize('war_reconnecting') .. " ",
+                        scale  = 0.3, colour=G.C.WHITE,
+                    },
+                }, {
+                    n=G.UIT.O, config={ object=DynaText({
+                        string  = { { ref_table=state.display, ref_value="text" } },
+                        colours = { state.paused and G.C.ORANGE or G.C.WHITE },
+                        scale   = 0.3,
+                        pop_in  = 0,
+                        silent  = true,
+                    }) },
+                }, {
+                    n=G.UIT.T, config={ text="s", scale=0.3, colour=G.C.WHITE },
+                }},
+            }, {
+                n=G.UIT.R, config={ align="cm", padding=0.06 }, nodes = {{
+                    n=G.UIT.C, config={ align="cm" }, nodes = {
+                        UIBox_button({
+                            id     = 'war_reconnect_btn',
+                            label  = { btn_label },
+                            button = btn_action,
+                            minw   = 3.5,
+                            minh   = 0.55,
+                            scale  = 0.3,
+                            colour = G.C.BLUE,
+                        }),
+                    },
+                }},
+            }},
+        },
+        config = { type="HUD", align="tmi", bond="Glued" },
+    })
+end
+
+function WAR.UI.show_peer_reconnecting(countdown)
+    WAR.UI.hide_peer_reconnecting()
+    countdown = math.max(1, math.floor(countdown or 60))
+    WAR.UI._peer_reconnect = {
+        start          = WAR.GAME.now(),
+        secs           = countdown,
+        paused         = false,
+        pause_at       = nil,
+        elapsed_paused = 0,
+        display        = { text = tostring(countdown) },
+    }
+    _build_peer_reconnect_hud()
+end
+
+function WAR.UI.hide_peer_reconnecting()
+    WAR.UI._peer_reconnect = nil
+    if G.WAR_PEER_RECONNECT_HUD then
+        G.WAR_PEER_RECONNECT_HUD:remove()
+        G.WAR_PEER_RECONNECT_HUD = nil
+    end
+end
+
+-- Called from Game:update (via game_hooks.lua) every frame.
+function WAR.UI.tick_peer_reconnect()
+    local s = WAR.UI._peer_reconnect
+    if not s or s.paused then return end
+    local elapsed   = WAR.GAME.now() - s.start - (s.elapsed_paused or 0)
+    local remaining = math.max(0, math.ceil(s.secs - elapsed))
+    local txt       = tostring(remaining)
+    if txt ~= s.display.text then
+        s.display.text = txt
+        -- DynaText reads ref_table every frame; no explicit update needed.
+    end
+end
+
+-- Relay confirmed our pause request.
+function WAR.UI.on_reconnect_timer_paused(remaining)
+    local s = WAR.UI._peer_reconnect
+    if not s then return end
+    s.paused   = true
+    s.pause_at = WAR.GAME.now()
+    if remaining then s.display.text = tostring(math.ceil(remaining)) end
+    _build_peer_reconnect_hud()
+end
+
+-- Relay confirmed our resume request.
+function WAR.UI.on_reconnect_timer_resumed(remaining)
+    local s = WAR.UI._peer_reconnect
+    if not s then return end
+    if s.pause_at then
+        s.elapsed_paused = (s.elapsed_paused or 0) + (WAR.GAME.now() - s.pause_at)
+    end
+    s.paused   = false
+    s.pause_at = nil
+    if remaining then
+        -- Relay sent the real remaining time; use that instead.
+        s.start          = WAR.GAME.now()
+        s.secs           = remaining
+        s.elapsed_paused = 0
+        s.display.text   = tostring(math.ceil(remaining))
+    end
+    _build_peer_reconnect_hud()
+end
+
+function G.FUNCS.war_pause_reconnect_timer(e)
+    WAR.NET.send({ action = "pauseReconnectTimer" })
+end
+
+function G.FUNCS.war_resume_reconnect_timer(e)
+    WAR.NET.send({ action = "resumeReconnectTimer" })
+end
+
 WAR.log("[WAR] ui/popups loaded")

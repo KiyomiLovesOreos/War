@@ -31,6 +31,22 @@ local LAYER_ARRAYS  = { "banned_jokers", "banned_consumables", "banned_vouchers"
                         "banned_enhancements", "banned_tags", "banned_blinds" }
 local LAYER_SCALARS = { "multiplayer_content", "standard", "on_apply_bans" }
 
+-- Options a layer puts in front of the player (Showman Effect in Wee World,
+-- Extra Info in Jimbo's Christmas, ...). Declared as descriptors — key, loc
+-- label, default — and merged by key so a ruleset can override a layer's entry
+-- instead of adding a second checkbox for the same setting.
+local function merge_options(src, dst)
+    local list = dst.options
+    if not list then list = {}; dst.options = list end
+    for _, opt in ipairs(src.options or {}) do
+        local merged = false
+        for i, existing in ipairs(list) do
+            if existing.key == opt.key then list[i] = opt; merged = true; break end
+        end
+        if not merged then list[#list + 1] = opt end
+    end
+end
+
 local function merge_layer(src, dst)
     for _, f in ipairs(LAYER_ARRAYS) do
         local list = dst[f]
@@ -40,6 +56,7 @@ local function merge_layer(src, dst)
     for _, f in ipairs(LAYER_SCALARS) do
         if src[f] ~= nil then dst[f] = src[f] end
     end
+    merge_options(src, dst)
 end
 
 -- Definition -> [layer, layer, ..., definition, modifier, modifier]
@@ -133,6 +150,102 @@ function WAR.banned_keys_for(gm_key, rs_key)
     return out
 end
 
+-- Every option declared anywhere, keyed by setting key. First declaration wins
+-- (all declarations of a key carry the same default), so a lookup never depends
+-- on table order. Built on each call — declarations are registered file by file
+-- as the mod loads, and none of the callers sit on a per-frame path.
+function WAR.option_index()
+    local idx = {}
+    local function add(def)
+        if def and def.key and not idx[def.key] then idx[def.key] = def end
+    end
+    for _, layer     in pairs(WAR.LAYERS)    do for _, d in ipairs(layer.options    or {}) do add(d) end end
+    for _, gamemode  in pairs(WAR.GAMEMODES) do for _, d in ipairs(gamemode.options or {}) do add(d) end end
+    for _, ruleset   in pairs(WAR.RULESETS)  do for _, d in ipairs(ruleset.options  or {}) do add(d) end end
+    return idx
+end
+
+function WAR.option_default(key)
+    local def = WAR.option_index()[key]
+    return def and def.default
+end
+
+-- Options the gamemode + ruleset pair puts in front of the player, gamemode
+-- first. Empty for a pair that declares none, which is when the settings tab
+-- for them is not shown at all.
+function WAR.layer_options(gm_key, rs_key)
+    local out, seen = {}, {}
+    for _, src in ipairs({ WAR.resolve_gamemode(gm_key or ""), WAR.resolve_ruleset(rs_key or "") }) do
+        for _, opt in ipairs(src and src.options or {}) do
+            if opt.key and not seen[opt.key] then
+                seen[opt.key] = true
+                out[#out + 1] = opt
+            end
+        end
+    end
+    return out
+end
+
+-- Set a config table's declared options to their defaults. Without `force`,
+-- only unset keys are filled (opening a tab of the popup); a lobby reset passes
+-- force so a value the last lobby changed goes back to the declared default.
+function WAR.option_defaults(cfg, force)
+    if not cfg then return cfg end
+    for key, def in pairs(WAR.option_index()) do
+        if force or cfg[key] == nil then cfg[key] = def.default end
+    end
+    return cfg
+end
+
+-- Declared options as the lobby has them, for the relay payload. Always the
+-- lobby config: this is the host's shared setting, never a practice run's own.
+function WAR.option_values()
+    local out = {}
+    local cfg = (WAR.LOBBY and WAR.LOBBY.config) or {}
+    for key, def in pairs(WAR.option_index()) do
+        local v = cfg[key]
+        out[key] = (v ~= nil) and v or def.default
+    end
+    return out
+end
+
+-- The value of a declared option for the run on screen: what practice picked,
+-- otherwise the lobby's (synced) value, otherwise the declared default.
+function WAR.option_value(key)
+    local pr  = WAR.practice_run()
+    local cfg = pr and pr.options or (WAR.LOBBY and WAR.LOBBY.config)
+    local v   = cfg and cfg[key]
+    if v ~= nil then return v end
+    return WAR.option_default(key)
+end
+
+-- ── Practice Mode ─────────────────────────────────────────────────────────
+-- A solo run played under a gamemode + ruleset pair, picked on the same screens
+-- a lobby host goes through. Nothing here touches the relay: the pair is
+-- stashed on G.GAME when the run starts, so a restart or a Continue still knows
+-- which ruleset the run is under.
+WAR.PRACTICE = {
+    pending = nil,   -- { gamemode, ruleset } picked; the run selector is open
+    picking = false, -- the ruleset screen is open for practice
+    options = {},    -- values for the options the picked pair declares
+}
+
+-- The pair the run on screen is being played under, or nil outside a practice
+-- run (a match reads its own pair from the lobby config).
+function WAR.practice_run()
+    if WAR.GAME and WAR.GAME.active then return nil end
+    return G and G.GAME and G.GAME.war_practice or nil
+end
+
+-- Gamemode/ruleset keys for whoever is driving the run right now: a practice
+-- run's stashed pair, otherwise the lobby's. Both nil when no run is on screen.
+function WAR.active_pair()
+    local pr = WAR.practice_run()
+    if pr then return pr.gamemode, pr.ruleset end
+    local cfg = (WAR.LOBBY and WAR.LOBBY.config) or {}
+    return cfg.gamemode, cfg.ruleset
+end
+
 -- banned_keys only culls the pools, so a tag named outright still works once
 -- it is in G.GAME.tags — Diet Cola and Anaglyph Deck both hard-code Double Tag,
 -- and any modded card can do the same. Every spawn goes through add_tag, which
@@ -223,6 +336,7 @@ function WAR.GAME.ease_lives(opts, no_sync)
         -- match with is the lobby's own number, so a first message can only read
         -- as a loss if the server already took one.
         if before and WAR.GAME.my_lives < before then
+            WAR.GAME._last_round_damage = before - WAR.GAME.my_lives
             if WAR.UI and WAR.UI.tell then
                 WAR.UI.tell(localize('war_life_lost'), nil, true)
             end
@@ -515,8 +629,9 @@ WAR.ERROR_KEYS = {
     bad_credentials = "war_err_bad_credentials",
     invalid_token   = "war_err_invalid_token",
     no_user         = "war_err_no_user",
-    no_lobby        = "war_err_no_lobby",
-    full            = "war_err_lobby_full",
+    no_lobby            = "war_err_no_lobby",
+    full                = "war_err_lobby_full",
+    mod_data_too_large  = "war_err_mod_data_too_large",
 }
 
 function WAR.error_text(code)

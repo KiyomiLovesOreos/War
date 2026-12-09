@@ -15,7 +15,9 @@
 --            Everything is restored by reset_blind_hud() on Blind:defeat.
 
 -- State refs — kept as a table so T-node and DynaText ref_value reads stay live.
-WAR.UI._lives_dyna = nil
+WAR.UI._lives_dyna       = nil
+WAR.UI._lives_base_scale = nil   -- captured once from the DynaText on HUD setup
+WAR.UI._enemy_lives_node = nil   -- the T node for the enemy counter
 WAR.UI._hud = {
     my_lives    = "?",
     enemy_lives = "?",
@@ -24,6 +26,15 @@ WAR.UI._hud = {
     enemy_name  = "",
     enemy_loc   = "",
 }
+
+-- Scale down the lives/HP font for 3+ digit numbers so they fit the HUD slot.
+local function war_lives_text_scale(str, base)
+    local n = #tostring(str or "")
+    if n <= 2 then return base
+    elseif n == 3 then return base * 0.75
+    elseif n == 4 then return base * 0.60
+    else               return base * 0.50 end
+end
 
 function WAR.UI.refresh_hud()
     if not WAR.GAME.active then return end
@@ -36,6 +47,16 @@ function WAR.UI.refresh_hud()
     WAR.UI._hud.enemy_loc   = WAR.GAME.enemy_location or ""
     local name = WAR.LOBBY.is_host and WAR.LOBBY.guest_name or WAR.LOBBY.host_name
     WAR.UI._hud.enemy_name  = name or ""
+    -- Rescale both counters so 3-4 digit HP values don't overflow the HUD slot.
+    local base = WAR.UI._lives_base_scale
+    if base then
+        if WAR.UI._lives_dyna then
+            WAR.UI._lives_dyna.config.scale = war_lives_text_scale(WAR.UI._hud.my_lives, base)
+        end
+        if WAR.UI._enemy_lives_node then
+            WAR.UI._enemy_lives_node.config.scale = war_lives_text_scale(WAR.UI._hud.enemy_lives, base)
+        end
+    end
     if WAR.UI._lives_dyna then pcall(WAR.UI._lives_dyna.update_text, WAR.UI._lives_dyna) end
 end
 
@@ -258,7 +279,9 @@ function WAR.UI.setup_lives_hud()
     WAR.UI.refresh_hud()
 
     if hud_ante.children[1] and hud_ante.children[1].children[1] then
-        hud_ante.children[1].children[1].config.text = localize('war_hud_lives')
+        local _gm = WAR.GAMEMODES and WAR.GAMEMODES[(WAR.active_pair())]
+        local _lbl = (_gm and _gm.hud_lives_label) or 'war_hud_lives'
+        hud_ante.children[1].children[1].config.text = localize(_lbl)
     end
 
     local row = hud_ante.children[2]
@@ -267,10 +290,20 @@ function WAR.UI.setup_lives_hud()
     local o_node = row.children[1]
     if o_node and o_node.config and o_node.config.object
        and o_node.config.object.config then
+        -- Capture the DynaText's original scale once; don't re-capture on
+        -- subsequent calls or we'd read a previously-reduced value as the base.
+        if not WAR.UI._lives_base_scale then
+            WAR.UI._lives_base_scale = o_node.config.object.config.scale or 0.8
+        end
+        local base = WAR.UI._lives_base_scale
         o_node.config.object.config.string = {
             { ref_table = WAR.UI._hud, ref_value = "my_lives" },
         }
         o_node.config.object.config.colours = { G.C.BLUE }
+        -- maxw keeps the layout box bounded regardless of scale; the scale
+        -- below sets the initial render size to match the starting HP length.
+        o_node.config.object.config.maxw  = base * 2.2
+        o_node.config.object.config.scale = war_lives_text_scale(WAR.UI._hud.my_lives, base)
         o_node.config.object:update_text()
         WAR.UI._lives_dyna = o_node.config.object
     end
@@ -281,12 +314,13 @@ function WAR.UI.setup_lives_hud()
     end
 
     if row.children[4] then
-        local dynatext_scale = (o_node and o_node.config and o_node.config.object
-                                and o_node.config.object.config.scale) or 0.8
+        local base = WAR.UI._lives_base_scale or 0.8
         row.children[4].config.ref_table = WAR.UI._hud
         row.children[4].config.ref_value = "enemy_lives"
         row.children[4].config.colour    = G.C.RED
-        row.children[4].config.scale     = dynatext_scale
+        -- Set initial scale from the live enemy HP so recalculate() lays out correctly.
+        row.children[4].config.scale     = war_lives_text_scale(WAR.UI._hud.enemy_lives, base)
+        WAR.UI._enemy_lives_node         = row.children[4]
     end
 
     G.HUD:recalculate()
@@ -439,6 +473,40 @@ local function _round_dynatext()
     return o and o.config and o.config.object
 end
 
+-- The round number is a DynaText anchored on G.GAME.round. A ruleset clock
+-- points it at its own countdown table instead, so ease_round keeps adding to
+-- the real round underneath while the box shows the clock.
+local function _round_ref_entry()
+    local dyna = _round_dynatext()
+    local entry = dyna and dyna.config and dyna.config.string and dyna.config.string[1]
+    if type(entry) ~= "table" then return nil, nil end
+    return dyna, entry
+end
+
+function WAR.UI.set_round_ref_to_clock(t)
+    local dyna, entry = _round_ref_entry()
+    if not (dyna and entry) then return end
+    if not entry._war_ref_orig then
+        entry._war_ref_orig = { ref_value = entry.ref_value }
+    end
+    entry.ref_table = t
+    entry.ref_value = "secs"
+    dyna:update_text()
+end
+
+function WAR.UI.restore_round_ref()
+    local dyna, entry = _round_ref_entry()
+    if not (dyna and entry) then return end
+    local orig = entry._war_ref_orig
+    if not orig then return end
+    -- Always the run on screen now: a match that ended between the two calls
+    -- left the captured table behind with the old G.GAME.
+    entry.ref_table = G.GAME or entry.ref_table
+    entry.ref_value = orig.ref_value or "round"
+    entry._war_ref_orig = nil
+    dyna:update_text()
+end
+
 function WAR.UI.update_timer_hud_label()
     local _, label = _round_label_node()
     if not label then return end
@@ -455,6 +523,11 @@ function WAR.UI.setup_timer_hud()
     local c, _, row = _round_label_node()
     if not c or not row then return end
     local t = WAR.GAME._pvp_timer
+    if t and t._otc then
+        WAR.UI.set_round_ref_to_clock(t)
+    else
+        WAR.UI.restore_round_ref()
+    end
     local timer_colour = (t and t.paused) and G.C.RED or G.C.IMPORTANT
     if row._war_timer_orig then
         -- Already set up: re-sync colour and hover/shadow if is_mine changed.
@@ -543,6 +616,7 @@ function WAR.UI.reset_timer_hud()
         row._war_timer_orig = nil
     end
     if label then label.config.text = localize('k_round') end
+    WAR.UI.restore_round_ref()
 end
 
 -- Toggle sends to the relay, which pauses/resumes the authoritative countdown

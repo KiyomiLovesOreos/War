@@ -47,7 +47,12 @@ end
 
 function WAR.NET.send(msg)
     if not sock then return end
-    local ok, err = sock:send(json.encode(msg) .. "\n")
+    local ok_enc, encoded = pcall(json.encode, msg)
+    if not ok_enc then
+        WAR.log("[WAR NET] json.encode failed: " .. tostring(encoded))
+        return
+    end
+    local ok, err = sock:send(encoded .. "\n")
     if not ok then WAR.log("[WAR NET] send err: " .. tostring(err)) end
 end
 
@@ -61,6 +66,21 @@ end
 function WAR.NET.increment_achievement(key, count)
     if not key or not count or count <= 0 then return end
     WAR.NET.send({ action = "incrementAchievement", key = key, count = count })
+end
+
+-- Proactive keepalive: send a pong every ~8 seconds regardless of whether the
+-- relay asked for one. Any message reaching the relay clears its _waiting_pong
+-- flag, so a brief stall that delays a real pong response won't kill the
+-- connection as long as the client was recently sending anything at all.
+local _keepalive_last = 0
+local KEEPALIVE_INTERVAL = 8
+
+function WAR.NET.keepalive()
+    if not sock then return end
+    local now = (love and love.timer and love.timer.getTime()) or 0
+    if now - _keepalive_last < KEEPALIVE_INTERVAL then return end
+    _keepalive_last = now
+    WAR.NET.send({ action = "pong" })
 end
 
 function WAR.NET.poll()

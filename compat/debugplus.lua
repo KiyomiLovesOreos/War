@@ -34,23 +34,55 @@ local function card_key(card)
     return (card.config and card.config.center and card.config.center.key) or "?"
 end
 
+-- Accepts "1"/"yes"/"on"/"true" → true, "0"/"no"/"off"/"false" → false, else nil.
+local function parse_bool(s)
+    if not s then return nil end
+    s = tostring(s):lower()
+    if s == "1" or s == "yes" or s == "on" or s == "true"  then return true  end
+    if s == "0" or s == "no"  or s == "off" or s == "false" then return false end
+    return nil
+end
+
 local function war_command(args, rawArgs, d)
     local sub  = tostring((args and args[1]) or ""):lower()
     local xmas = WAR.RULESETS and WAR.RULESETS['xmas']
+
+    if sub == "packs" then
+        local cache = G.GAME and G.GAME._packaged_cache
+        if not cache then
+            return "packaged cache not built yet — enter the first shop", "ERROR"
+        end
+        local sets = {}
+        for set, _ in pairs(cache) do table.insert(sets, set) end
+        table.sort(sets)
+        if #sets == 0 then
+            return "packaged cache is empty (no matching pack types found)", "ERROR"
+        end
+        local lines = { ("Packaged cache (%d sets):"):format(#sets) }
+        for _, set in ipairs(sets) do
+            local packs = cache[set]
+            table.insert(lines, ("  %s (%d):  %s"):format(set, #packs, table.concat(packs, ", ")))
+        end
+        return table.concat(lines, "\n")
+    end
+
     if not xmas or type(xmas.wrap_card) ~= "function" then
         return "xmas ruleset is not loaded", "ERROR"
     end
     if sub ~= "wrap" and sub ~= "unwrap" then
-        return "usage: war wrap | war unwrap", "ERROR"
+        return "usage: war wrap [extra] | war unwrap | war packs", "ERROR"
     end
     local card = hovered_card(d)
     if not card then
         return "no card under the mouse - hover one first", "ERROR"
     end
     if sub == "wrap" then
+        local extra = parse_bool(args[2])
         xmas.wrap_card(card)
-        local soul = card._war_xmas_soul and " (soul sprite)" or ""
-        return ("wrapped %s%s"):format(card_key(card), soul)
+        card._war_xmas_extra_info = (extra == true) or nil
+        local soul = card._war_xmas_soul       and " (soul sprite)" or ""
+        local info = card._war_xmas_extra_info and " (extra info)"  or ""
+        return ("wrapped %s%s%s"):format(card_key(card), soul, info)
     end
     xmas.unwrap_card(card)
     return ("unwrapped %s"):format(card_key(card))
@@ -58,9 +90,12 @@ end
 
 dp.addCommand({
     name      = "war",
-    shortDesc = "War debug: wrap/unwrap the hovered card",
-    desc      = "war wrap   - gift-wrap the card under the mouse\n" ..
-                "war unwrap - restore that card\n" ..
+    shortDesc = "War debug: wrap/unwrap the hovered card, dump pack cache",
+    desc      = "war wrap [extra]  - gift-wrap the card under the mouse\n" ..
+                "                    pass 'extra' (or 1/yes/on/true) to also\n" ..
+                "                    show the obscured-name Extra Info hint\n" ..
+                "war unwrap        - restore that card\n" ..
+                "war packs         - dump the Packaged ruleset's set->packs cache\n" ..
                 "Works outside a match and outside the Christmas ruleset.",
     exec      = war_command,
 })

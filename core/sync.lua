@@ -16,8 +16,24 @@
 WAR.SYNC = {}
 
 function WAR.NET.on_relay_disconnected()
+    -- Mid-game drop: freeze the run and try to reconnect. The relay holds the
+    -- lobby for GRACE_SECS. If we get back in time, play resumes seamlessly.
+    if WAR.GAME.active and not WAR.GAME._reconnecting then
+        WAR.GAME._reconnecting      = true
+        WAR.GAME._reconnect_code    = WAR.LOBBY.code
+        WAR.GAME._reconnect_is_host = WAR.LOBBY.is_host
+        WAR.GAME._reconnect_attempts = 0
+        if WAR.UI.start_midgame_reconnect then
+            WAR.UI.start_midgame_reconnect(WAR.LOBBY.code, WAR.LOBBY.is_host)
+        end
+        if WAR.UI.update_connection_status then WAR.UI.update_connection_status() end
+        return
+    end
     if WAR.GAME.active then
-        WAR.GAME.active = false
+        -- Already reconnecting and lost the socket again — give up.
+        WAR.GAME.active        = false
+        WAR.GAME._reconnecting = false
+        if WAR.UI.hide_reconnecting then WAR.UI.hide_reconnecting() end
         WAR.UI.show_message(localize('war_relay_lost'))
         WAR.UI.hide_waiting()
     elseif WAR.GAME._end_screen ~= nil then
@@ -93,9 +109,11 @@ function WAR.SYNC.tick()
             end
 
         elseif a == "peer_left" then
-            if WAR.GAME.active then
-                WAR.SYNC.on_stop_game(localize('war_opp_disconnected'))
-            else
+            -- During a live match a drop sends peer_left then peer_disconnected.
+            -- Don't end the game on peer_left alone — wait for peer_disconnected
+            -- (grace window) or stopGame (voluntary leave / grace expired).
+            -- In lobby state, peer_left means the other player left the lobby.
+            if not WAR.GAME.active then
                 if WAR.UI.on_peer_left then WAR.UI.on_peer_left() end
             end
 
@@ -150,14 +168,18 @@ function WAR.SYNC.tick()
         elseif a == "stopGame" then
             -- cause=forfeit when the other player left through the pause
             -- menu, so the message says what actually happened.
-            local forfeited = (m.cause == "forfeit")
+            -- cause=timeout when the grace window expired.
+            local cause = m.cause
+            local stop_msg = localize('war_opp_left')
+            if cause == "forfeit" then stop_msg = localize('war_opp_forfeit')
+            elseif cause == "timeout" then stop_msg = localize('war_reconnect_timeout')
+            end
             if WAR.GAME.active then
-                WAR.SYNC.on_stop_game(forfeited and localize('war_opp_forfeit')
-                                               or localize('war_opp_left'))
+                WAR.SYNC.on_stop_game(stop_msg)
                 -- Walking away hands the match to the one who stayed: run the
                 -- same win-side unlocks a played-out win would. on_stop_game
                 -- has already restored the player's own profile by now.
-                if forfeited and check_for_unlock then
+                if cause == "forfeit" and check_for_unlock then
                     check_for_unlock({ type = 'war_win' })
                 end
             end
@@ -209,6 +231,18 @@ function WAR.SYNC.tick()
             if m.hide_score_until_played ~= nil then WAR.LOBBY.config.hide_score_until_played = m.hide_score_until_played end
             if m.comeback_gold           ~= nil then WAR.LOBBY.config.comeback_gold           = m.comeback_gold           end
             if m.pvp_boss_effects        ~= nil then WAR.LOBBY.config.pvp_boss_effects        = m.pvp_boss_effects        end
+            -- Ruleset-declared options travel as one table. Only keys this build
+            -- declares are taken, so the payload is not a way to write arbitrary
+            -- config fields.
+            if type(m.layer_options) == "table" then
+                for key in pairs(WAR.option_index()) do
+                    local v = m.layer_options[key]
+                    if v ~= nil then WAR.LOBBY.config[key] = v end
+                end
+            end
+            -- A relay that has not learned `layer_options` yet still passes this
+            -- one on its own (it predates the table), so the host's pick lands
+            -- either way.
             if m.weeworld_showman        ~= nil then WAR.LOBBY.config.weeworld_showman        = m.weeworld_showman        end
             if m.timer_seconds           ~= nil then WAR.LOBBY.config.timer_seconds           = tonumber(m.timer_seconds) or 0 end
             if WAR.UI.update_deck_info then WAR.UI.update_deck_info() end
@@ -235,6 +269,43 @@ function WAR.SYNC.tick()
             if WAR.UI.update_deck_info then WAR.UI.update_deck_info() end
             if WAR.UI.create_lobby_panels then WAR.UI.create_lobby_panels() end
 
+        elseif a == "peer_disconnected" then
+            -- Opponent dropped. Relay is holding the match; show countdown.
+            if WAR.UI.show_peer_reconnecting then
+                WAR.UI.show_peer_reconnecting(m.countdown or 60)
+            end
+
+        elseif a == "peer_reconnected" then
+            if WAR.UI.hide_peer_reconnecting then WAR.UI.hide_peer_reconnecting() end
+            WAR.UI.show_message(localize('war_opp_reconnected'))
+
+        elseif a == "rejoin_match" then
+            -- Relay confirmed our mid-match reconnect.
+            WAR.GAME._reconnecting   = false
+            WAR.GAME._reconnect_code = nil
+            local my_role    = WAR.LOBBY.is_host and "host" or "guest"
+            local enemy_role = WAR.LOBBY.is_host and "guest" or "host"
+            if m.host_lives ~= nil then
+                WAR.GAME.my_lives    = m[my_role    .. "_lives"] or WAR.GAME.my_lives
+                WAR.GAME.enemy_lives = m[enemy_role .. "_lives"] or WAR.GAME.enemy_lives
+            end
+            if m.timer_secs and m.timer_secs > 0 then
+                WAR.GAME.start_pvp_timer(m.timer_secs, m.timer_is_mine, m.timer_paused)
+                if WAR.UI.setup_timer_hud then WAR.UI.setup_timer_hud() end
+            end
+            if WAR.UI.hide_reconnecting then WAR.UI.hide_reconnecting() end
+            WAR.UI.show_message(localize('war_reconnected'))
+
+        elseif a == "reconnect_timer_paused" then
+            if WAR.UI.on_reconnect_timer_paused then
+                WAR.UI.on_reconnect_timer_paused(m.remaining)
+            end
+
+        elseif a == "reconnect_timer_resumed" then
+            if WAR.UI.on_reconnect_timer_resumed then
+                WAR.UI.on_reconnect_timer_resumed(m.remaining)
+            end
+
         elseif a == "hello" then
             WAR.GAME.enemy_location = ""
 
@@ -247,9 +318,13 @@ function WAR.SYNC.tick()
             local secs = tonumber(m.seconds) or 0
             WAR.log(("[WAR] blindTimer secs=%s late=%s paused=%s"):format(
                 tostring(secs), tostring(m.late), tostring(m.paused)))
+            local my_role = WAR.LOBBY.is_host and "host" or "guest"
+            local is_mine = m.late ~= my_role   -- true when we're the waiting player
+            -- The relay's barrier clock is the hurry-up for readying the rival
+            -- blind, and it is shown in every ruleset. A ruleset clock that owns
+            -- the box steps aside while this runs and re-arms when it stops.
             if secs > 0 then
-                local my_role = WAR.LOBBY.is_host and "host" or "guest"
-                WAR.GAME.start_pvp_timer(secs, m.late ~= my_role, m.paused == true)
+                WAR.GAME.start_pvp_timer(secs, is_mine, m.paused == true)
             else
                 WAR.GAME.stop_pvp_timer()
             end
@@ -386,6 +461,16 @@ function WAR.SYNC.on_start_game(m)
     if m.back      then WAR.LOBBY.config.back      = m.back end
     if m.stake     then WAR.LOBBY.config.stake     = tonumber(m.stake) end
     if m.challenge then WAR.LOBBY.config.challenge = m.challenge end
+    -- startGame now echoes gamemode/ruleset/layer_options so the guest always
+    -- has the confirmed values even if a lobbyOptions message was missed.
+    if m.gamemode then WAR.LOBBY.config.gamemode = m.gamemode end
+    if m.ruleset  then WAR.LOBBY.config.ruleset  = m.ruleset  end
+    if type(m.layer_options) == "table" then
+        for key in pairs(WAR.option_index()) do
+            local v = m.layer_options[key]
+            if v ~= nil then WAR.LOBBY.config[key] = v end
+        end
+    end
     if m.sleeve    ~= nil then WAR.LOBBY.config.sleeve = (m.sleeve ~= "") and m.sleeve or nil end
     if m.decksmith ~= nil then
         WAR.LOBBY.config.decksmith = (type(m.decksmith) == "table") and m.decksmith or nil
@@ -535,6 +620,10 @@ function WAR.SYNC.on_start_blind(m)
     WAR.GAME.enemy_masked = false
     WAR.GAME.pvp_lost     = false
     WAR.GAME.score_result = nil
+    WAR.GAME._last_round_damage = nil
+    -- Reset so update_selecting_hand picks up the post-boss-effect count on
+    -- the first selection frame (boss effects run inside select_blind below).
+    WAR.GAME._last_pvp_hands_sent = nil
 
     WAR.UI.hide_waiting()
     WAR.UI.refresh_hud()
@@ -544,10 +633,6 @@ function WAR.SYNC.on_start_blind(m)
     -- actually starts, so a flag set here would be wiped before it mattered.
 
     WAR.GAME.stop_pvp_timer()
-
-    -- Publish my opening state so the rival's HUD shows a real hand count
-    -- instead of the server's default until my first hand lands.
-    if WAR.GAME.send_hand_state then WAR.GAME.send_hand_state(0, hands) end
 
     local e = WAR.GAME._pending_blind_e
     WAR.GAME._pending_blind_e = nil
@@ -575,6 +660,11 @@ function WAR.SYNC.on_start_blind(m)
         -- pcall so _blind_starting is always reset even if select_blind errors.
         local ok, err = pcall(G.FUNCS.select_blind, e)
         if not ok then WAR.log("[WAR] on_start_blind select_blind error: " .. tostring(err)) end
+        -- Publish hand count AFTER select_blind so boss effects (which fire
+        -- inside new_round → Blind:set_blind) are already applied.
+        if WAR.GAME.send_hand_state then WAR.GAME.send_hand_state() end
+        -- OTC's window for this blind is granted by the select_blind wrapper
+        -- the call above goes through; granting again here gave the boss two.
     else
         -- The message beat the select screen (mid-transition, or a reconnect).
         -- Dropping it left the relay in the blind and the client on the barrier
@@ -669,6 +759,9 @@ end
 function WAR.SYNC.on_game_over(i_won)
     WAR.GAME.active       = false
     WAR.GAME.is_pvp_blind = false
+    -- The match is done: drop the ruleset clock (if it owns the round box) and
+    -- put the round counter back before the profile is swapped out.
+    if WAR.GAME.stop_pvp_timer then WAR.GAME.stop_pvp_timer() end
     -- Capture board data while game objects (G.jokers etc.) are still live.
     -- G:load_profile inside exit_war_profile may clear joker/consumable state,
     -- so both the relay send and the end-screen snapshot must happen first.
@@ -701,6 +794,7 @@ end
 function WAR.SYNC.on_stop_game(msg)
     WAR.GAME.active       = false
     WAR.GAME.is_pvp_blind = false
+    if WAR.GAME.stop_pvp_timer then WAR.GAME.stop_pvp_timer() end
     WAR.MODCOMPAT._state  = {}
     if WAR.UI.exit_war_profile then WAR.UI.exit_war_profile() end
     WAR.UI.hide_waiting()
@@ -717,6 +811,7 @@ end
 -- still reads as connected, and the blind clock keeps counting into G.GAME.round.
 function WAR.SYNC.on_lobby_closed()
     if WAR.GAME.stop_pvp_timer then WAR.GAME.stop_pvp_timer() end
+    if WAR.UI.hide_peer_reconnecting then WAR.UI.hide_peer_reconnecting() end
     if WAR.LOBBY.code or WAR.LOBBY_STATE ~= "none" then
         WAR.LOBBY.leave_local()
         if WAR.UI.hide_lobby then WAR.UI.hide_lobby() end
