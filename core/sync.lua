@@ -342,10 +342,20 @@ function WAR.SYNC.tick()
 
         elseif a == "enemyStats" then
             WAR.GAME.enemy_stats = {
-                jokers      = m.jokers or {},
-                joker_names = m.joker_names or {},
-                consumables = m.consumables or {},
-                deck        = m.deck,
+                jokers               = m.jokers or {},
+                joker_names          = m.joker_names or {},
+                consumables          = m.consumables or {},
+                deck                 = m.deck,
+                vouchers             = m.vouchers or {},
+                most_played_hand     = m.most_played_hand or "None",
+                most_played_hand_amt = m.most_played_hand_amt or 0,
+                skips                = m.skips or 0,
+                rerolls              = m.rerolls or 0,
+                purchases            = m.purchases or 0,
+                played               = m.played or 0,
+                discarded            = m.discarded or 0,
+                spent                = m.spent or 0,
+                round                = m.round or 0,
             }
             if WAR.UI.refresh_end_screen then WAR.UI.refresh_end_screen() end
 
@@ -415,6 +425,134 @@ function WAR.SYNC.tick()
                 end
                 WAR.ACH_PROGRESS = m.counters
                 WAR.ACH_PROGRESS_READY = true
+            end
+
+        -- ── Peace mode ────────────────────────────────────────────────────
+
+        elseif a == "peaceBlindCleared" then
+            -- Relay confirmed the combined score hit the target.
+            -- force_pass + state advance are handled by game_hooks.lua
+            -- (update_hand_played / update_new_round watch _peace_blind_state).
+            WAR.log("[WAR PEACE] peaceBlindCleared received")
+            if WAR.PEACE then
+                WAR.PEACE._blind_state = "cleared"
+                if G.GAME and G.GAME.blind then
+                    WAR.GAME.force_pass()
+                end
+            end
+
+        elseif a == "peaceFailed" then
+            -- Both players exhausted their hands without meeting the target.
+            WAR.log("[WAR PEACE] peaceFailed received")
+            if WAR.PEACE then
+                WAR.PEACE._blind_state = "failed"
+            end
+            WAR.SYNC.on_stop_game(localize('war_peace_failed'))
+
+        elseif a == "peaceTarget" then
+            -- The host's scaled target for this blind, echoed by the relay so both
+            -- clients show the same denominator.
+            WAR.PEACE._relay_target = tonumber(m.target)
+            WAR.log("[WAR PEACE] target " .. tostring(m.target))
+
+        elseif a == "partnerState" then
+            -- The partner's resources and what they're doing next. The hover on
+            -- the round score reads this; nothing is drawn until it's opened.
+            WAR.PEACE.partner = {
+                hands    = tonumber(m.hands)    or 0,
+                discards = tonumber(m.discards) or 0,
+                money    = tonumber(m.money)    or 0,
+                state    = m.state or "menu",
+                ready    = m.ready == true,
+                slot     = m.slot,
+            }
+
+        elseif a == "shopReady" then
+            -- Both players ready to leave the shop: run the button we held.
+            WAR.log("[WAR PEACE] shopReady received")
+            WAR.UI.hide_waiting()
+            if WAR.PEACE then
+                local e = WAR.PEACE._shop_leave_e
+                WAR.PEACE._shop_leave_e = nil
+                WAR.PEACE._shop_going = true
+                G.E_MANAGER:add_event(Event({
+                    trigger = "immediate",
+                    func = function()
+                        if G.STATE == G.STATES.SHOP and G.FUNCS.toggle_shop then
+                            local ok, err = pcall(G.FUNCS.toggle_shop, e or { config = {} })
+                            if not ok then WAR.log("[WAR PEACE] shop leave error: " .. tostring(err)) end
+                        end
+                        WAR.PEACE._shop_going      = false
+                        WAR.PEACE._shop_ready_sent = false
+                        return true
+                    end,
+                }))
+            end
+
+        elseif a == "doSkip" then
+            -- Both players agreed to skip this blind.
+            WAR.log("[WAR PEACE] doSkip received")
+            WAR.UI.hide_waiting()
+            if WAR.PEACE then
+                WAR.PEACE._skip_going = true
+                local e = WAR.PEACE._pending_skip_e
+                WAR.PEACE._pending_skip_e = nil
+                if e and G.FUNCS.skip_blind then
+                    local ok, err = pcall(G.FUNCS.skip_blind, e)
+                    if not ok then
+                        WAR.log("[WAR PEACE] doSkip skip_blind error: " .. tostring(err))
+                    end
+                end
+                WAR.PEACE._skip_going = false
+                -- The relay says which blind both players are on now; keep the
+                -- local pick in step so the next ready names the same one.
+                if m.slot then
+                    WAR.GAME._forced_slot = m.slot
+                    G.GAME.blind_on_deck  = m.slot
+                end
+            end
+
+        elseif a == "skipCancelled" then
+            -- The partner took the blind, or the relay refused the pairing.
+            WAR.log("[WAR PEACE] skip cancelled")
+            WAR.PEACE._pending_skip_e  = nil
+            WAR.PEACE._skip_going      = false
+            WAR.UI.hide_waiting()
+            -- All or nothing: they are playing this blind, so a skip is off the
+            -- table until both ask for it.
+            if WAR.UI.show_message then WAR.UI.show_message(localize('war_peace_skip_cancelled')) end
+
+        elseif a == "syncBlind" then
+            -- The relay keeps both players on the earlier blind when their
+            -- picks disagree; drop our ready and follow it.
+            WAR.log("[WAR PEACE] syncBlind " .. tostring(m.slot))
+            WAR.GAME._pending_blind_e    = nil
+            WAR.GAME._pending_blind_slot = nil
+            WAR.GAME._ready_sent_at      = nil
+            WAR.PEACE._pending_blind_e   = nil
+            WAR.PEACE._pending_skip_e    = nil
+            WAR.UI.hide_waiting()
+            WAR.GAME._forced_slot = m.slot
+            if G.GAME then G.GAME.blind_on_deck = m.slot end
+            if WAR.UI.show_message then WAR.UI.show_message(localize('war_peace_sync_blind')) end
+
+        elseif a == "deckChange" then
+            if WAR.DECK_SYNC then
+                WAR.DECK_SYNC.on_deck_change(m)
+            end
+
+        elseif a == "handLevel" then
+            -- Peer used a Planet card; apply the level-up locally.
+            local hand  = m.hand
+            local level = tonumber(m.level)
+            if hand and level and G.GAME and G.GAME.hands and G.GAME.hands[hand] then
+                G.GAME.hands[hand].level = level
+                -- Recompute the hand's chips/mult from the new level.
+                if level_up_hand then
+                    -- Use vanilla level_up_hand silently to stay in sync.
+                    pcall(level_up_hand, hand, nil, true, level - (G.GAME.hands[hand].level or 1))
+                end
+                WAR.log(string.format("[WAR PEACE] handLevel %s -> %d", hand, level))
             end
         end
     end
@@ -562,41 +700,55 @@ function WAR.SYNC.on_start_game(m)
     -- the guest did while same_deck was temporarily toggled off.
     params.casl_sleeve_choice = WAR.GAME.local_run.sleeve or "sleeve_casl_none"
 
-    -- Short pause so UI finishes closing, then wipe-transition into the run
+    -- Short pause so UI finishes closing, then wipe-transition into the run.
     -- A new match starts a fresh run clock for mods that measure elapsed play.
+    -- The teardown is pumped from Game:update, not queued as an event: see
+    -- pump_pending_start for why it cannot live in the event manager.
     WAR.GAME._run_time = 0
-    G.E_MANAGER:add_event(Event({
-        trigger   = "after",
-        delay     = 0.1,
-        blockable = false,
-        func = function()
-            G.SETTINGS.paused = true
-            G.FUNCS.wipe_on()
-            G.E_MANAGER:add_event(Event({
-                no_delete = true,
-                func = function() G:delete_run(); return true end,
-            }))
-            G.E_MANAGER:add_event(Event({
-                trigger   = "immediate",
-                no_delete = true,
-                func = function()
-                    -- vanilla start_run reads G.GAME.viewed_back, not args.back;
-                    -- set it here so both host and guest get the correct deck
-                    if params.back then
-                        pcall(function()
-                            G.GAME.viewed_back = Back(get_deck_from_name(params.back))
-                        end)
-                    end
-                    G:start_run(params)
-                    return true
-                end,
-            }))
-            G.FUNCS.wipe_off()
-            return true
-        end,
-    }))
+    WAR.SYNC._pending_start = {
+        at     = WAR.GAME.now() + 0.1,
+        params = params,
+    }
 
     WAR.log("[WAR SYNC] game started seed=" .. tostring(m.seed))
+end
+
+-- Tears the menu down and builds the run. Deliberately outside the event
+-- manager: G:delete_run() calls E_MANAGER:clear_queue(), and doing that from
+-- inside an event func compacts the queue while EventManager:update is
+-- iterating it by index. The loop then removes whatever event slid into the
+-- finished event's slot — with the old queued start_run that was the start
+-- itself, which vanished without ever running, leaving both clients on a
+-- black screen with no run built and nothing in the log.
+function WAR.SYNC.pump_pending_start(force)
+    local ps = WAR.SYNC._pending_start
+    if not ps then return end
+    if not force and WAR.GAME.now() < ps.at then return end
+    WAR.SYNC._pending_start = nil
+
+    G.SETTINGS.paused = true
+    G.FUNCS.wipe_on()
+    G:delete_run()
+    -- vanilla start_run reads G.GAME.viewed_back, not args.back; set it here
+    -- so both host and guest get the correct deck.
+    if ps.params.back then
+        pcall(function()
+            G.GAME.viewed_back = Back(get_deck_from_name(ps.params.back))
+        end)
+    end
+    -- Peace: the starting 52 cards fire Card:add_to_deck while start_run builds
+    -- the run, so the registry has to be marked unready *before* that or every
+    -- one of them is broadcast as a new card and the partner emplaces a second
+    -- copy of the whole deck.
+    if WAR.LOBBY.config.gamemode == "peace" and WAR.DECK_SYNC and WAR.DECK_SYNC.reset then
+        WAR.DECK_SYNC.reset()
+    end
+    WAR.GAME._forced_slot = nil
+    G:start_run(ps.params)
+    G.FUNCS.wipe_off()
+    -- The deck's IDs are assigned from the per-frame peace tick, not from an
+    -- event queued here: the run transition clears the queue again, and a
+    -- dropped event left the shared deck permanently unready.
 end
 
 function WAR.SYNC.on_start_blind(m)
@@ -616,14 +768,34 @@ function WAR.SYNC.on_start_blind(m)
     WAR.GAME.enemy_hands  = hands
     WAR.GAME.enemy_hands_masked = true
     WAR.GAME.enemy_skips  = 0
-    WAR.GAME.is_pvp_blind = true
     WAR.GAME.enemy_masked = false
     WAR.GAME.pvp_lost     = false
     WAR.GAME.score_result = nil
     WAR.GAME._last_round_damage = nil
-    -- Reset so update_selecting_hand picks up the post-boss-effect count on
-    -- the first selection frame (boss effects run inside select_blind below).
     WAR.GAME._last_pvp_hands_sent = nil
+
+    -- Peace mode: cooperative blinds are not PvP blinds. Keep is_pvp_blind
+    -- false so the PvP overlay and resolution logic stay dormant. The peace
+    -- state machine uses WAR.PEACE._blind_state instead.
+    local is_peace = WAR.PEACE and WAR.PEACE.active()
+    if is_peace then
+        -- Both players enter the blind the relay named, whatever the local
+        -- select screen was showing.
+        if m and m.slot then
+            WAR.GAME._pending_blind_slot = m.slot
+            if G.GAME then G.GAME.blind_on_deck = m.slot end
+        end
+        WAR.GAME._forced_slot = nil
+        WAR.PEACE._blind_state = nil
+        WAR.PEACE._target_sent  = false
+        WAR.PEACE.partner = {}
+        -- A rejoin mid-blind carries the target the relay is judging against.
+        if m and m.peace_target then
+            WAR.PEACE._relay_target = tonumber(m.peace_target)
+        end
+    else
+        WAR.GAME.is_pvp_blind = true
+    end
 
     WAR.UI.hide_waiting()
     WAR.UI.refresh_hud()
@@ -651,8 +823,14 @@ function WAR.SYNC.on_start_blind(m)
     end
     if not e and G.blind_select_opts and G.blind_select_opts.boss then
         -- startBlind arrived before the player clicked (reconnect edge-case or
-        -- rare network timing). Find the Boss button so the blind still starts.
-        local fallback = G.blind_select_opts.boss:get_UIE_by_ID('select_blind_button')
+        -- rare network timing). Find the right button so the blind still starts.
+        local container
+        if is_peace and WAR.GAME._pending_blind_slot then
+            local slot = WAR.GAME._pending_blind_slot:lower()
+            container  = G.blind_select_opts[slot]
+        end
+        container = container or G.blind_select_opts.boss
+        local fallback = container and container:get_UIE_by_ID('select_blind_button')
         if fallback and fallback.config then e = fallback end
         if e then WAR.log("[WAR] on_start_blind: used fallback button (pending_blind_e was nil)") end
     end
@@ -663,6 +841,13 @@ function WAR.SYNC.on_start_blind(m)
         -- Publish hand count AFTER select_blind so boss effects (which fire
         -- inside new_round → Blind:set_blind) are already applied.
         if WAR.GAME.send_hand_state then WAR.GAME.send_hand_state() end
+        -- Peace mode: hold blind.chips at 999M so vanilla never auto-wins;
+        -- the relay fires peaceBlindCleared when combined score hits the target.
+        -- The target itself is captured in the Blind:set_blind hook: by the time
+        -- this runs the blind hasn't been built yet, so chips is still nil here.
+        if WAR.PEACE and WAR.PEACE.active() then
+            WAR.PEACE._blind_state = nil
+        end
         -- OTC's window for this blind is granted by the select_blind wrapper
         -- the call above goes through; granting again here gave the boss two.
     else
@@ -710,7 +895,8 @@ function WAR.SYNC.maybe_resend_ready()
     if WAR.GAME._ready_resends > 4 then return end
     WAR.GAME._ready_sent_at = now
     WAR.log("[WAR] no startBlind yet, re-sending readyBlind #" .. WAR.GAME._ready_resends)
-    WAR.NET.send({ action = "readyBlind", skips = (G.GAME and G.GAME.skips) or 0 })
+    WAR.NET.send({ action = "readyBlind", skips = (G.GAME and G.GAME.skips) or 0,
+                   slot = WAR.GAME.blind_slot and WAR.GAME.blind_slot() or nil })
 end
 
 function WAR.SYNC.on_enemy_info(m)

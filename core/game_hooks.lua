@@ -77,6 +77,9 @@ end
 
 local _orig_game_update = Game.update
 function Game:update(dt)
+    -- Build a run the relay just started, ahead of the vanilla update so the
+    -- new state gets its first frame here instead of a frame late.
+    if WAR.SYNC and WAR.SYNC.pump_pending_start then WAR.SYNC.pump_pending_start() end
     _orig_game_update(self, dt)
     if not _auto_login_done then
         _auto_login_done = true
@@ -140,6 +143,26 @@ function Game:update(dt)
     -- while the number counts. Re-check until the row we styled is the live one.
     if WAR.UI.sync_timer_hud then WAR.UI.sync_timer_hud() end
     if WAR.UI.tick_peer_reconnect then WAR.UI.tick_peer_reconnect() end
+    if WAR.UI.tick_peace_hud then WAR.UI.tick_peace_hud() end
+    -- Peace: our own state for the partner's hover. Polled at 4 Hz and sent on
+    -- change only, so a hand played or a purchase is one message.
+    if WAR.PEACE and WAR.PEACE.active() and WAR.NET.connected() then
+        local now = WAR.GAME.now()
+        if not WAR.GAME._state_next or now >= WAR.GAME._state_next then
+            WAR.GAME._state_next = now + 0.25
+            local s = WAR.PEACE.my_status()
+            local sig = table.concat({
+                s.state, s.ready and "1" or "0", tostring(s.slot),
+                tostring(s.hands), tostring(s.discards), tostring(s.money),
+            }, ":")
+            if sig ~= WAR.GAME._state_sig then
+                WAR.GAME._state_sig = sig
+                WAR.GAME.send_partner_state()
+            end
+        end
+    elseif WAR.GAME._state_next then
+        WAR.GAME._state_next = nil
+    end
     -- Blind-entry recovery: a startBlind that beat the select screen, and a
     -- readyBlind that never drew one.
     if WAR.SYNC then
@@ -159,6 +182,32 @@ function Game:update(dt)
     -- Drag repositioning for lobby panels (main menu only)
     if WAR.UI.update_panel_drag and G.STAGE == G.STAGES.MAIN_MENU then
         WAR.UI.update_panel_drag()
+    end
+    -- Peace mode: remember the shop is open so its "Next round" can be held.
+    -- The barrier itself hangs off G.FUNCS.toggle_shop (below): G.STATE_COMPLETE
+    -- is set by the shop's OPENING animation, so watching it held the state
+    -- machine while the shop was still being built and re-queued that build
+    -- every frame — thousands of events, from the cash-out on.
+    if WAR.PEACE and WAR.PEACE.active() and G.STATE == G.STATES.SHOP then
+        if not WAR.PEACE._shop_open then
+            WAR.PEACE._shop_open = true
+            WAR.PEACE._shop_ready_sent = false
+        end
+    elseif WAR.PEACE and WAR.PEACE._shop_open then
+        WAR.PEACE._shop_open = false
+    end
+    -- Force-advance to NEW_ROUND when peaceBlindCleared arrives outside NEW_ROUND
+    -- (e.g. arrives mid-scoring or while selecting a hand).
+    if WAR.PEACE and WAR.GAME.active and WAR.PEACE.active()
+       and WAR.PEACE._blind_state == "cleared"
+       and G.STAGE == G.STAGES.RUN then
+        local state = G.STATE
+        if state ~= G.STATES.NEW_ROUND
+           and not (G.GAME.STOP_USE and G.GAME.STOP_USE > 0) then
+            if G.hand then G.hand:unhighlight_all() end
+            G.STATE_COMPLETE = false
+            G.STATE          = G.STATES.NEW_ROUND
+        end
     end
     -- Force-advance to NEW_ROUND when endPvP arrives in non-HAND_PLAYED states
     -- (e.g. arrives while drawing cards or selecting hand). HAND_PLAYED is now
@@ -279,7 +328,11 @@ function Game:start_run(start_params)
     if WAR.GAME.active and WAR.UI.setup_lives_hud then
         G.E_MANAGER:add_event(Event({
             trigger = "after", delay = 0.5, blockable = false,
-            func = function() WAR.UI.setup_lives_hud(); return true end,
+            func = function()
+                WAR.UI.setup_lives_hud()
+                if WAR.UI.setup_peace_hud then WAR.UI.setup_peace_hud() end
+                return true
+            end,
         }))
     end
 end
@@ -345,13 +398,20 @@ function WAR.GAME.send_hand_state(score, hands)
     end
     local out_score = score or WAR.GAME.my_chips()
     local out_hands = hands or WAR.GAME.hands_left()
-    WAR.NET.send({
+    local ph_msg = {
         action    = "playHand",
         score     = WAR.SCORE.encode(out_score),
         log_score = string.format("%.17g", WAR.SCORE.log10_of(raw_chips ~= nil and raw_chips or out_score)),
         handsLeft = out_hands,
         skips     = (G.GAME and G.GAME.skips) or 0,
-    })
+    }
+    -- Peace mode: piggyback scaled chip target on first send each blind so the
+    -- relay knows when to fire peaceBlindCleared.
+    if WAR.PEACE and WAR.PEACE.active() and not WAR.PEACE._target_sent then
+        WAR.PEACE._target_sent = true
+        ph_msg.peace_target = WAR.PEACE.chip_target()
+    end
+    WAR.NET.send(ph_msg)
     WAR.log(("[WAR NET] playHand score=%s hands=%s"):format(WAR.SCORE.encode(out_score), out_hands))
 end
 
@@ -373,23 +433,67 @@ end
 function WAR.GAME.my_board()
     local jkeys, jnames = _board_entries(G.jokers)
     local ckeys         = (_board_entries(G.consumeables))
+    local vkeys         = (_board_entries(G.vouchers))
+    local handname, amount = localize('k_none'), 0
+    if G.GAME and G.GAME.hand_usage then
+        for _, v in pairs(G.GAME.hand_usage) do
+            if v.count > amount then handname = v.order; amount = v.count end
+        end
+    end
+    local rs = G.GAME and G.GAME.round_scores or {}
     return {
-        jokers      = jkeys,
-        joker_names = jnames,
-        consumables = ckeys,
-        deck        = G.GAME and G.GAME.back and G.GAME.back.name,
+        jokers               = jkeys,
+        joker_names          = jnames,
+        consumables          = ckeys,
+        deck                 = G.GAME and G.GAME.back and G.GAME.back.name,
+        vouchers             = vkeys,
+        most_played_hand     = handname,
+        most_played_hand_amt = amount,
+        skips                = (G.GAME and G.GAME.skips) or 0,
+        rerolls              = rs.times_rerolled or 0,
+        purchases            = rs.cards_purchased or 0,
+        played               = rs.cards_played or 0,
+        discarded            = rs.cards_discarded or 0,
+        spent                = (G.GAME and G.GAME.war_dollars_spent) or 0,
+        round                = (G.GAME and G.GAME.round) or 0,
     }
+end
+
+-- Peace: our hands, discards, money and what we're doing next, so the partner's
+-- hover is current. Sent on change only.
+function WAR.GAME.send_partner_state()
+    if not WAR.NET.connected() then return end
+    local s = WAR.PEACE.my_status()
+    WAR.NET.send({
+        action   = "partnerState",
+        hands    = s.hands,
+        discards = s.discards,
+        money    = s.money,
+        state    = s.state,
+        ready    = s.ready and true or false,
+        slot     = s.slot,
+    })
 end
 
 function WAR.GAME.send_board_stats()
     if not WAR.NET.connected() then return end
     local board = WAR.GAME.my_board()
     WAR.NET.send({
-        action      = "gameStats",
-        jokers      = board.jokers,
-        joker_names = board.joker_names,
-        consumables = board.consumables,
-        deck        = board.deck,
+        action               = "gameStats",
+        jokers               = board.jokers,
+        joker_names          = board.joker_names,
+        consumables          = board.consumables,
+        deck                 = board.deck,
+        vouchers             = board.vouchers,
+        most_played_hand     = board.most_played_hand,
+        most_played_hand_amt = board.most_played_hand_amt,
+        skips                = board.skips,
+        rerolls              = board.rerolls,
+        purchases            = board.purchases,
+        played               = board.played,
+        discarded            = board.discarded,
+        spent                = board.spent,
+        round                = board.round,
     })
     WAR.log(("[WAR NET] gameStats jokers=%d consumables=%d"):format(#board.jokers, #board.consumables))
 end
@@ -453,6 +557,29 @@ local _orig_update_hand_played = Game.update_hand_played
 function Game:update_hand_played(dt)
     if self.buttons then self.buttons:remove(); self.buttons = nil end
     if self.shop    then self.shop:remove();    self.shop    = nil end
+
+    -- Peace mode: hand just finished. If cleared, Game:update will force to
+    -- NEW_ROUND next tick (tick runs after vanilla update). Otherwise advance
+    -- to DRAW_TO_HAND or park waiting for the relay to decide.
+    if WAR.GAME.active and WAR.PEACE and WAR.PEACE.active() then
+        if not G.STATE_COMPLETE then
+            G.STATE_COMPLETE = true
+            G.E_MANAGER:add_event(Event({
+                trigger = "immediate",
+                func = function()
+                    WAR.GAME.send_hand_state()
+                    if G.GAME.current_round.hands_left > 0 then
+                        G.STATE          = G.STATES.DRAW_TO_HAND
+                        G.STATE_COMPLETE = false
+                    else
+                        WAR.UI.wait_for_enemy()
+                    end
+                    return true
+                end,
+            }))
+        end
+        return
+    end
 
     if WAR.GAME.active and WAR.GAME.pvp_round() then
         -- endPvP received — advance unconditionally (follows BMP's approach).
@@ -539,7 +666,9 @@ function Game:update_selecting_hand(dt)
     if WAR.GAME.active and not WAR.GAME.pvp_round() then
         WAR.GAME._hand_state_sent = false
         WAR.GAME._last_round_damage = nil
-        if not WAR.GAME._blind_chips_target and G.GAME and G.GAME.blind then
+        if not WAR.GAME._blind_chips_target
+           and not (WAR.PEACE and WAR.PEACE.active())
+           and G.GAME and G.GAME.blind then
             local c = G.GAME.blind.chips
             local n = tonumber(c)
             if not n and c ~= nil then
@@ -620,6 +749,30 @@ end
 
 local _orig_update_new_round = Game.update_new_round
 function Game:update_new_round(dt)
+    -- Peace mode: hold here until the relay decides (cleared/failed).
+    -- Suppress the failRound path; relay is the authority in peace mode.
+    if WAR.PEACE and WAR.PEACE.active() then
+        local state = WAR.PEACE._blind_state
+        if state == "cleared" then
+            WAR.PEACE._blind_state = nil
+            WAR.GAME.force_pass()
+            -- fall through to call orig and advance the round
+        elseif state == "failed" then
+            WAR.PEACE._blind_state = nil
+            return  -- game-over already dispatched by on_stop_game
+        else
+            return  -- still waiting for relay decision
+        end
+        if WAR.GAME.active then
+            local saved = G.GAME and G.GAME.win_ante
+            if saved then G.GAME.win_ante = 999 end
+            _orig_update_new_round(self, dt)
+            if saved then G.GAME.win_ante = saved end
+        else
+            _orig_update_new_round(self, dt)
+        end
+        return
+    end
     if WAR.GAME.active and not WAR.GAME.pvp_round()
        and not WAR.GAME._hand_state_sent then
         WAR.GAME._hand_state_sent = true
@@ -670,7 +823,9 @@ end_round = function(...)
         WAR.GAME.round_ended = true
         -- Only check when we have a saved target (set at first SELECTING_HAND,
         -- cleared when this fires or when new_round runs for the next blind).
-        if not WAR.GAME.pvp_round() and WAR.GAME._blind_chips_target then
+        if not WAR.GAME.pvp_round()
+           and not (WAR.PEACE and WAR.PEACE.active())
+           and WAR.GAME._blind_chips_target then
             local chips  = WAR.GAME.my_chips()
             local target = WAR.GAME._blind_chips_target
             WAR.GAME._blind_chips_target = nil
@@ -816,6 +971,15 @@ function Blind:set_blind(blind, reset, silent)
     -- reset/nil calls clear the blind (Amulet and friends use set_blind(nil, true));
     -- they must not pin a target or leave a badge behind.
     if reset or not blind then return end
+
+    -- Peace: this is the only point where the blind's own requirement exists, so
+    -- the base target is captured here and the clamp applied right after vanilla
+    -- writes it. Doing it earlier (on the message) read a nil/chips-0 blind and
+    -- let vanilla's own win/lose run on the unscaled requirement.
+    if WAR.PEACE and WAR.PEACE.active() then
+        WAR.PEACE.lock_blind_chips()
+    end
+
     if WAR.GAME.active and WAR.is_rival_blind(blind) then
         -- The boss keeps its real chip target; the race is the win condition and
         -- end_round's game-over branch is suppressed while a rival round is live
@@ -859,9 +1023,64 @@ local function _mark_blind_button_readied(e)
     end
 end
 
+-- The blind this client is standing on, as the relay names them. A relay
+-- order (syncBlind) outranks the local screen so both players always play the
+-- same one.
+function WAR.GAME.blind_slot()
+    if WAR.GAME._forced_slot then return WAR.GAME._forced_slot end
+    local deck = G.GAME and G.GAME.blind_on_deck
+    if deck == "Small" or deck == "Big" or deck == "Boss" then return deck end
+    return "Small"
+end
+
 local _orig_select_blind = G.FUNCS.select_blind
 G.FUNCS.select_blind = function(e)
     if WAR.GAME.active and not WAR.GAME._blind_starting then
+        -- Peace mode: ALL blinds require a bilateral ready barrier.
+        if WAR.PEACE and WAR.PEACE.active() then
+            -- Taking a blind withdraws a skip this player had asked for: the
+            -- partner must never end up skipping a blind we are standing on.
+            if WAR.PEACE._pending_skip_e then
+                WAR.PEACE._pending_skip_e = nil
+                WAR.UI.hide_waiting()
+                WAR.NET.send({ action = "unreadySkip" })
+            end
+            local blind = e and e.config and e.config.ref_table
+            if blind then
+                if WAR.GAME._pending_blind_e then
+                    -- Clicking the blind we already readied withdraws it, so a
+                    -- player can change their mind before the partner commits
+                    -- instead of being locked into a blind they no longer want.
+                    if WAR.GAME._pending_blind_e == e then
+                        WAR.GAME._pending_blind_e    = nil
+                        WAR.GAME._pending_blind_slot = nil
+                        WAR.GAME._ready_sent_at      = nil
+                        WAR.UI.hide_waiting()
+                        WAR.NET.send({ action = "unreadyBlind" })
+                        e._war_readied = nil
+                    end
+                    return  -- ignore other duplicate clicks
+                end
+                WAR.GAME._pending_blind_e   = e
+                WAR.GAME._pending_blind_slot = nil
+                -- Figure out which slot this blind occupies for the UI label.
+                local choices = G.GAME and G.GAME.round_resets and G.GAME.round_resets.blind_choices
+                if choices then
+                    for slot, key in pairs(choices) do
+                        if key == blind.key then
+                            WAR.GAME._pending_blind_slot = slot
+                            break
+                        end
+                    end
+                end
+                WAR.GAME._ready_sent_at = WAR.GAME.now()
+                WAR.GAME._ready_resends = 0
+                WAR.NET.send({ action = "readyBlind", skips = (G.GAME and G.GAME.skips) or 0,
+                               slot = WAR.GAME.blind_slot() })
+                _mark_blind_button_readied(e)
+                return
+            end
+        end
         local blind = e and e.config and e.config.ref_table
         if blind and WAR.is_rival_blind(blind) then
             if WAR.GAME._pending_blind_e then
@@ -872,7 +1091,8 @@ G.FUNCS.select_blind = function(e)
             WAR.GAME._pending_blind_e = e
             WAR.GAME._ready_sent_at   = WAR.GAME.now()
             WAR.GAME._ready_resends   = 0
-            WAR.NET.send({ action = "readyBlind", skips = (G.GAME and G.GAME.skips) or 0 })
+            WAR.NET.send({ action = "readyBlind", skips = (G.GAME and G.GAME.skips) or 0,
+                           slot = WAR.GAME.blind_slot() })
             -- Auto-start off: the relay opens the opponent's clock as soon as we
             -- ready up, so freeze it again straight away. Order is kept per
             -- connection, so the pause lands before the clock spends a second.
@@ -905,9 +1125,44 @@ end
 
 -- A skip is the only way past a blind without entering it, so the clock has to
 -- hand out the same window here or skipping quietly costs time.
+-- Peace mode: leaving the shop is a team decision. Hold the button, ask the
+-- relay, and let shopReady run the real callback with the element we saved.
+local _orig_toggle_shop = G.FUNCS.toggle_shop
+if _orig_toggle_shop then
+    G.FUNCS.toggle_shop = function(e, ...)
+        if WAR.PEACE and WAR.PEACE.active() and not WAR.PEACE._shop_going then
+            if not WAR.PEACE._shop_leave_e then
+                WAR.PEACE._shop_leave_e = e
+                WAR.PEACE._shop_ready_sent = true
+                WAR.NET.send({ action = "readyShop" })
+                WAR.UI.show_waiting(localize('war_waiting_shop'))
+            else
+                -- Pressing it again withdraws the request, same as a blind:
+                -- otherwise a player who readied by accident is pulled out of
+                -- the shop the moment the partner leaves.
+                WAR.PEACE._shop_leave_e    = nil
+                WAR.PEACE._shop_ready_sent = false
+                WAR.UI.hide_waiting()
+                WAR.NET.send({ action = "unreadyShop" })
+            end
+            return
+        end
+        return _orig_toggle_shop(e, ...)
+    end
+end
+
 local _orig_skip_blind = G.FUNCS.skip_blind
 if _orig_skip_blind then
     G.FUNCS.skip_blind = function(e)
+        -- Peace mode: skipping requires both players to agree.
+        if WAR.PEACE and WAR.PEACE.active() and not WAR.PEACE._skip_going then
+            if not WAR.PEACE._pending_skip_e then
+                WAR.PEACE._pending_skip_e = e
+                WAR.NET.send({ action = "readySkip" })
+                WAR.UI.show_waiting(localize('war_waiting_skip'))
+            end
+            return
+        end
         local before = G.GAME and G.GAME.skips
         _orig_skip_blind(e)
         if WAR.GAME.active and WAR.OTC and WAR.OTC.grant_entry
@@ -937,6 +1192,23 @@ local _orig_update_blind_select = Game.update_blind_select
 function Game:update_blind_select(dt)
     _orig_update_blind_select(self, dt)
     if not (WAR.GAME.active and G.GAME and G.GAME.round_resets) then return end
+    -- Peace mode: show "Ready Up" on every selectable blind, "Readied!" on the
+    -- one the player clicked.
+    if WAR.PEACE and WAR.PEACE.active() then
+        local states     = G.GAME.round_resets.blind_states     or {}
+        local loc_states = G.GAME.round_resets.loc_blind_states
+        if not loc_states then return end
+        for _, slot in ipairs({"Small", "Big", "Boss"}) do
+            if states[slot] == 'Select' then
+                if WAR.GAME._pending_blind_slot == slot then
+                    loc_states[slot] = localize('war_blind_readied')
+                else
+                    loc_states[slot] = localize('war_blind_ready_up')
+                end
+            end
+        end
+        return
+    end
     if G.GAME.round_resets.blind_states.Boss ~= 'Select' then return end
     local boss_key = G.GAME.round_resets.blind_choices and G.GAME.round_resets.blind_choices.Boss
     local boss = boss_key and G.P_BLINDS and G.P_BLINDS[boss_key]
@@ -974,6 +1246,12 @@ new_round = function(...)
         WAR.GAME.round_ended = false
         WAR.GAME._blind_chips_target = nil
         WAR.GAME.non_pvp_failed      = false
+        -- Peace mode: reset per-blind state.
+        if WAR.PEACE and WAR.PEACE.active() then
+            WAR.PEACE._blind_state    = nil
+            WAR.PEACE._target_sent    = false
+            WAR.PEACE._shop_ready_sent = false
+        end
     end
     return _orig_new_round_fn(...)
 end
@@ -1294,4 +1572,22 @@ if Tag and Tag.generate_UI then
     end
 end
 
+-- Peace mode: hook level_up_hand to broadcast hand-level upgrades (Planet cards).
+-- level_up_hand(hand_name, hand_id, silent, times) is a global vanilla function.
+if level_up_hand then
+    local _orig_level_up_hand = level_up_hand
+    level_up_hand = function(hand_name, hand_id, silent, times, ...)
+        _orig_level_up_hand(hand_name, hand_id, silent, times, ...)
+        if WAR.PEACE and WAR.PEACE.active() and WAR.NET.connected() then
+            local hand = hand_name or hand_id
+            local lvl  = G.GAME and G.GAME.hands and hand
+                     and G.GAME.hands[hand] and G.GAME.hands[hand].level
+            if hand and lvl then
+                WAR.NET.send({ action = "handLevel", hand = hand, level = lvl })
+            end
+        end
+    end
+end
+
 WAR.log("[WAR] game_hooks loaded")
+

@@ -203,7 +203,19 @@ end
 local function deck_key(back_name)
     if type(back_name) ~= "string" or type(get_deck_from_name) ~= "function" then return nil end
     local ok, center = pcall(get_deck_from_name, back_name)
-    local key = ok and center and center.key
+    if not ok then center = nil end
+    -- get_deck_from_name answers with the first center whose name matches, and
+    -- it scans every set. A mod deck that is not localised keeps its raw loc
+    -- key as its name, so a joker or tag with that same string can win the
+    -- lookup depending on pairs() order. Only a Back is a deck.
+    if center and center.set and center.set ~= "Back" then
+        local want = center.name or back_name
+        center = nil
+        for _, v in pairs(G.P_CENTERS or {}) do
+            if v.set == "Back" and v.name == want then center = v; break end
+        end
+    end
+    local key = center and center.key
     return type(key) == "string" and key ~= "" and key or nil
 end
 

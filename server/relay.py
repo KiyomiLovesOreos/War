@@ -237,7 +237,36 @@ ATTRITION_HP_SCALE = 10
 ATTRITION_TIMER_DAMAGE = 20
 
 def is_attrition(lobby):
-    return lobby.get('options', {}).get('gamemode') == 'attrition'
+    return (lobby.get('options', {}).get('gamemode') or lobby.get('gamemode')) == 'attrition'
+
+BLIND_SLOTS = ('Small', 'Big', 'Boss')
+
+def _slot_index(name):
+    try:
+        return BLIND_SLOTS.index(name) + 1
+    except (ValueError, TypeError):
+        return None
+
+def blind_choices(lobby):
+    """What each player picked for this blind: None, {'kind':'blind','slot':x} or
+    {'kind':'skip'}. Both have to agree before anything happens, so a skip can
+    never land on one client only."""
+    c = lobby.get('_choice')
+    if not isinstance(c, dict):
+        c = {'host': None, 'guest': None}
+        lobby['_choice'] = c
+    return c
+
+async def _tell(lobby, role, msg):
+    w = lobby.get(role)
+    if w:
+        await send(w, msg)
+
+def is_peace(lobby):
+    # options wins; the value handed to create() is the fallback so a lobby is
+    # classified right from the moment it's made, not only after the host's
+    # first config message lands.
+    return (lobby.get('options', {}).get('gamemode') or lobby.get('gamemode')) == 'peace'
 
 def attrition_pvp_damage(winner_log, loser_log):
     """HP damage dealt to the PvP loser based on log-score difference."""
@@ -444,8 +473,16 @@ def new_game_state():
         '_guest_skips_seen':       0,
         '_skip_timer_bonus':       0,
         '_in_pvp_blind':           False,
+        '_in_peace_blind':         False,
+        '_peace_chip_target':      0.0,
+        '_peace_blind_cleared':    False,
         '_first_ready_at':         None,
         '_blind_fired':            False,
+        # Peace mode shop / skip barriers
+        'host_ready_shop':         False,
+        'guest_ready_shop':        False,
+        'host_ready_skip':         False,
+        'guest_ready_skip':        False,
         '_host_best':              0.0,
         '_guest_best':             0.0,
         # Mid-game reconnect grace window
@@ -686,7 +723,7 @@ async def handle_record_result(lobby, winner_role):
     log.info(f"match over lobby={lobby.get('_code','?')} winner={winner_role}")
     return results
 
-async def end_match(lobby, winner_role):
+async def end_match(lobby, winner_role, peace_loss=False):
     """The one way a match ends.
 
     Every path that can drop a player to zero lives (blind clock, failed round,
@@ -709,6 +746,11 @@ async def end_match(lobby, winner_role):
         task.cancel()
     _clear_timer_pause(lobby)
     lobby['is_in_game'] = False
+    # Peace failure: both players lose, no winner. peaceFailed is already sent.
+    if peace_loss:
+        lobby['_result_recorded'] = True
+        await handle_record_result(lobby, 'host')   # records both as losses
+        return
     score_results = await handle_record_result(lobby, winner_role)
     winner_msg, loser_msg = _make_gameover_msgs(lobby, winner_role, score_results)
     winner_w = lobby.get(winner_role)
@@ -1040,7 +1082,15 @@ async def reset_per_blind(lobby):
     lobby['guest_log_score']         = 0.0
     lobby['host_hands_left']         = 4
     lobby['guest_hands_left']        = 4
+    lobby['_choice']                 = {'host': None, 'guest': None}
     lobby['_in_pvp_blind']           = False
+    lobby['_in_peace_blind']         = False
+    lobby['_peace_chip_target']      = 0.0
+    lobby['_peace_blind_cleared']    = False
+    lobby['host_ready_shop']         = False
+    lobby['guest_ready_shop']        = False
+    lobby['host_ready_skip']         = False
+    lobby['guest_ready_skip']        = False
     lobby['_first_ready_at']         = None
 
 # game action handlers
@@ -1141,6 +1191,11 @@ async def _fire_start_blind(lobby):
     elif lobby.get('guest_first_ready'): first = 'guest'
 
     lobby['_in_pvp_blind'] = True
+    if is_peace(lobby):
+        lobby['_in_pvp_blind']   = False
+        lobby['_in_peace_blind'] = True
+        lobby['_peace_blind_cleared'] = False
+        lobby['_peace_chip_target'] = 0.0
     for k, v in {
         'host_score': 0.0, 'guest_score': 0.0,
         'host_hands_left': 4, 'guest_hands_left': 4,
@@ -1152,6 +1207,11 @@ async def _fire_start_blind(lobby):
     out = {'action': 'startBlind'}
     if first:
         out['firstPlayer'] = first
+    # The blind being played, so a client that is on a different one (after a
+    # skip it did not take, or a reconnect) is pulled onto this one instead of
+    # walking into its own.
+    slot = BLIND_SLOTS[(lobby.get('_blind_slot_index') or 1) - 1]
+    out['slot'] = slot
     await broadcast(lobby, out)
     log.info(f"lobby {lobby['_code']} startBlind first={first}")
 
@@ -1252,6 +1312,35 @@ async def handle_resume_timer(lobby, role, msg):
 
 async def handle_ready_blind(lobby, role, msg):
     already = lobby.get(f'{role}_ready_blind')
+    ch = blind_choices(lobby)
+    # The blind this client is standing on. Taking a blind cancels the partner's
+    # pending skip: a skip only happens when both asked for it at the same time.
+    slot = msg.get('slot')
+    idx  = _slot_index(slot)
+    if idx:
+        lobby['_blind_slot_index'] = idx
+    other = get_enemy_role(role)
+    if ch.get(other) and ch[other].get('kind') == 'skip':
+        ch[other] = None
+        lobby[f'{other}_ready_skip'] = False
+        await _tell(lobby, other, {'action': 'skipCancelled'})
+    if ch.get(other) and ch[other].get('kind') == 'blind' and idx and ch[other].get('slot'):
+        other_idx = _slot_index(ch[other]['slot'])
+        if other_idx and other_idx != idx:
+            # They are on different blinds, which only a stray skip can cause.
+            # All or nothing: nobody skips unless both asked, so both play the
+            # earlier blind. The player already waiting on it stays readied; the
+            # one who ran ahead is sent back to it.
+            keep = min(idx, other_idx)
+            behind = role if idx == keep else other
+            ahead  = other if idx == keep else role
+            ch[behind] = {'kind': 'blind', 'slot': BLIND_SLOTS[keep - 1]}
+            ch[ahead]  = None
+            lobby[f'{behind}_ready_blind'] = True
+            lobby[f'{ahead}_ready_blind']  = False
+            await _tell(lobby, ahead, {'action': 'syncBlind', 'slot': BLIND_SLOTS[keep - 1]})
+            return
+    ch[role] = {'kind': 'blind', 'slot': slot}
     lobby[f'{role}_ready_blind'] = True
 
     # Pick up any skips that happened on the blind immediately before this one
@@ -1283,7 +1372,14 @@ async def handle_ready_blind(lobby, role, msg):
             # Re-send it to that client only; the opponent is already playing.
             w = lobby.get(role)
             if w:
-                await send(w, {'action': 'startBlind'})
+                # Re-send to the client that missed it, with the target this
+                # blind is judged against so its HUD shows the same denominator
+                # as the partner's.
+                again = {'action': 'startBlind'}
+                again['slot'] = BLIND_SLOTS[(lobby.get('_blind_slot_index') or 1) - 1]
+                if is_peace(lobby) and lobby.get('_peace_chip_target'):
+                    again['peace_target'] = lobby['_peace_chip_target']
+                await send(w, again)
             return
         # Both ready: cancel any pending timer and start the blind
         task = lobby.pop('_blind_timer_task', None)
@@ -1324,6 +1420,9 @@ async def handle_ready_blind(lobby, role, msg):
 
 async def handle_unready_blind(lobby, role, msg):
     lobby[f'{role}_ready_blind'] = False
+    ch = blind_choices(lobby)
+    if ch.get(role) and ch[role].get('kind') == 'blind':
+        ch[role] = None
     task = lobby.pop('_blind_timer_task', None)
     if task and not task.done():
         task.cancel()
@@ -1405,6 +1504,39 @@ async def handle_play_hand(lobby, role, msg):
 
     # Only check endPvP when in a PvP blind
     if not lobby['_in_pvp_blind']:
+        # Peace mode: combined-score blind check
+        if lobby.get('_in_peace_blind') and not lobby.get('_peace_blind_cleared'):
+            # Read chip_target from the message on first playHand (host-computed).
+            pt = msg.get('peace_target')
+            if pt is not None:
+                try:
+                    pt = float(pt)
+                except (TypeError, ValueError):
+                    pt = None
+                # The host's number is the one both clients display: it computed
+                # the scaled target from the blind's own requirement. A guest
+                # that plays first is only a fallback until the host speaks.
+                if pt and pt > 0 and (role == 'host' or not lobby.get('_peace_chip_target')):
+                    if pt != lobby.get('_peace_chip_target'):
+                        lobby['_peace_chip_target'] = pt
+                        await broadcast(lobby, {'action': 'peaceTarget', 'target': pt})
+            target  = float(lobby.get('_peace_chip_target') or 0.0)
+            h_score = lobby['host_score']
+            g_score = lobby['guest_score']
+            combined = h_score + g_score
+            h_hands  = lobby['host_hands_left']
+            g_hands  = lobby['guest_hands_left']
+            if target > 0 and combined >= target:
+                lobby['_peace_blind_cleared'] = True
+                await broadcast(lobby, {'action': 'peaceBlindCleared'})
+                await reset_per_blind(lobby)
+                log.info(f"lobby {lobby['_code']} peaceBlindCleared combined={combined:.3g} target={target:.3g}")
+            elif h_hands <= 0 and g_hands <= 0:
+                # Both out of hands, target not met → both lose
+                lobby['_in_peace_blind'] = False
+                await broadcast(lobby, {'action': 'peaceFailed'})
+                log.info(f"lobby {lobby['_code']} peaceFailed combined={combined:.3g} target={target:.3g}")
+                await end_match(lobby, None, peace_loss=True)
         return
 
     h = lobby['host_hands_left']
@@ -1591,10 +1723,20 @@ async def handle_game_stats(lobby, role, msg):
     # Final board for the end screen. Stored per role so whichever side finishes
     # last still gets the other's; relayed straight over when both are in.
     stats = {
-        'jokers':      list(msg.get('jokers') or [])[:12],
-        'joker_names': list(msg.get('joker_names') or [])[:12],
-        'consumables': list(msg.get('consumables') or [])[:12],
-        'deck':        msg.get('deck'),
+        'jokers':              list(msg.get('jokers') or [])[:12],
+        'joker_names':         list(msg.get('joker_names') or [])[:12],
+        'consumables':         list(msg.get('consumables') or [])[:12],
+        'deck':                msg.get('deck'),
+        'vouchers':            list(msg.get('vouchers') or [])[:12],
+        'most_played_hand':    msg.get('most_played_hand'),
+        'most_played_hand_amt': float(msg.get('most_played_hand_amt') or 0),
+        'skips':               float(msg.get('skips') or 0),
+        'rerolls':             float(msg.get('rerolls') or 0),
+        'purchases':           float(msg.get('purchases') or 0),
+        'played':              float(msg.get('played') or 0),
+        'discarded':           float(msg.get('discarded') or 0),
+        'spent':               float(msg.get('spent') or 0),
+        'round':               float(msg.get('round') or 0),
     }
     lobby[f'{role}_stats'] = stats
     enemy_role = get_enemy_role(role)
@@ -1612,7 +1754,8 @@ async def handle_lobby_options(lobby, role, msg):
                 'death_on_round_loss', 'hide_score_until_played', 'pvp_start_ante',
                 'comeback_gold', 'timer_seconds', 'pvp_boss_effects', 'sleeve',
                 'weeworld_showman', 'layer_options', 'decksmith', 'printer', 'pages',
-                'same_deck', 'same_seed'):
+                'same_deck', 'same_seed',
+                'peace_scale_chips', 'peace_sync_deck'):
         if key in msg:
             lobby['options'][key] = msg[key]
     # Relay to guest so they see the config update
@@ -1638,6 +1781,81 @@ async def handle_guest_choices(lobby, role, msg):
             if key in msg:
                 out[key] = msg[key]
         await send(host_w, out)
+
+async def handle_ready_shop(lobby, role, msg):
+    """Peace mode: barrier before leaving the shop. Both must confirm."""
+    if not is_peace(lobby):
+        return
+    lobby[f'{role}_ready_shop'] = True
+    if lobby.get('host_ready_shop') and lobby.get('guest_ready_shop'):
+        lobby['host_ready_shop'] = False
+        lobby['guest_ready_shop'] = False
+        await broadcast(lobby, {'action': 'shopReady'})
+        log.info(f"lobby {lobby['_code']} shopReady")
+
+async def handle_unready_shop(lobby, role, msg):
+    """Peace mode: cancel a pending readyShop (player went back into the shop)."""
+    lobby[f'{role}_ready_shop'] = False
+
+async def handle_ready_skip(lobby, role, msg):
+    """Peace mode: barrier for skipping a blind. Both must agree."""
+    if not is_peace(lobby):
+        return
+    ch = blind_choices(lobby)
+    other = get_enemy_role(role)
+    if ch.get(other) and ch[other].get('kind') == 'blind':
+        # The other player is taking this blind; a skip needs both, so this
+        # request is refused instead of silently applied to both.
+        ch[role] = None
+        lobby[f'{role}_ready_skip'] = False
+        await _tell(lobby, role, {'action': 'skipCancelled'})
+        return
+    ch[role] = {'kind': 'skip'}
+    lobby[f'{role}_ready_skip'] = True
+    if ch.get('host') and ch.get('guest') \
+       and ch['host'].get('kind') == 'skip' and ch['guest'].get('kind') == 'skip':
+        ch['host'] = None
+        ch['guest'] = None
+        lobby['host_ready_skip']  = False
+        lobby['guest_ready_skip'] = False
+        # Both skipped: move to the next blind and tell both which one it is.
+        nxt = min((lobby.get('_blind_slot_index') or 1) + 1, len(BLIND_SLOTS))
+        lobby['_blind_slot_index'] = nxt
+        await broadcast(lobby, {'action': 'doSkip', 'slot': BLIND_SLOTS[nxt - 1]})
+        log.info(f"lobby {lobby['_code']} doSkip agreed -> {BLIND_SLOTS[nxt - 1]}")
+
+async def handle_unready_skip(lobby, role, msg):
+    """Peace mode: cancel a pending readySkip."""
+    lobby[f'{role}_ready_skip'] = False
+    ch = blind_choices(lobby)
+    if ch.get(role) and ch[role].get('kind') == 'skip':
+        ch[role] = None
+
+async def handle_partner_state(lobby, role, msg):
+    """Peace mode: relay hands/discards/money and what the sender is doing next."""
+    enemy_w = get_enemy_writer(lobby, role)
+    if enemy_w:
+        await send(enemy_w, {
+            'action':   'partnerState',
+            'hands':    msg.get('hands', 0),
+            'discards': msg.get('discards', 0),
+            'money':    msg.get('money', 0),
+            'state':    msg.get('state', 'menu'),
+            'ready':    msg.get('ready', False),
+            'slot':     msg.get('slot'),
+        })
+
+async def handle_deck_change(lobby, role, msg):
+    """Peace mode: relay a card change (add/destroy/modify) to the opponent."""
+    enemy_w = get_enemy_writer(lobby, role)
+    if enemy_w:
+        await send(enemy_w, {**msg, 'action': 'deckChange'})
+
+async def handle_hand_level(lobby, role, msg):
+    """Peace mode: relay a hand-level-up (Planet card) to the opponent."""
+    enemy_w = get_enemy_writer(lobby, role)
+    if enemy_w:
+        await send(enemy_w, {**msg, 'action': 'handLevel'})
 
 async def handle_forfeit(writer):
     """A player left a live match through the pause menu's Forfeit button.
@@ -1811,7 +2029,9 @@ async def dispatch(writer, msg):
         await broadcast(lobby, msg, exclude=writer)
     elif action in ('startGame', 'readyBlind', 'unreadyBlind', 'playHand',
                     'failRound', 'setAnte', 'setLocation', 'newRound', 'gameStats',
-                    'setLives', 'pauseTimer', 'resumeTimer'):
+                    'setLives', 'pauseTimer', 'resumeTimer',
+                    'readyShop', 'unreadyShop', 'readySkip', 'unreadySkip',
+                    'deckChange', 'partnerState', 'handLevel'):
         info  = clients.get(writer)
         if not info: return
         lobby = lobbies.get(info.get('code'))
@@ -1829,6 +2049,14 @@ async def dispatch(writer, msg):
         elif action == 'newRound':     await handle_new_round(lobby, role, msg)
         elif action == 'gameStats':    await handle_game_stats(lobby, role, msg)
         elif action == 'setLives':     await handle_set_lives(lobby, role, msg)
+        # Peace mode
+        elif action == 'readyShop':    await handle_ready_shop(lobby, role, msg)
+        elif action == 'unreadyShop':  await handle_unready_shop(lobby, role, msg)
+        elif action == 'readySkip':    await handle_ready_skip(lobby, role, msg)
+        elif action == 'unreadySkip':  await handle_unready_skip(lobby, role, msg)
+        elif action == 'deckChange':   await handle_deck_change(lobby, role, msg)
+        elif action == 'partnerState': await handle_partner_state(lobby, role, msg)
+        elif action == 'handLevel':    await handle_hand_level(lobby, role, msg)
 
 async def handle_set_lives(lobby, role, msg):
     enemy_role = get_enemy_role(role)

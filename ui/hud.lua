@@ -231,6 +231,14 @@ G.FUNCS.war_blind_chip_scale = function(e)
         end
     end
 
+    -- Peace: the blind panel shows the team's requirement; the score itself is
+    -- on the round-score counter (see install_peace_chip_display).
+    if WAR.PEACE and WAR.PEACE.active and WAR.PEACE.active() then
+        WAR.PEACE.refresh_text()
+        e.config.scale = scale_number(WAR.PEACE.target(), 0.7, 100000)
+        return
+    end
+
     WAR.UI._hud.enemy_hands = WAR.GAME.enemy_hands_masked and "???"
                               or tostring(WAR.GAME.enemy_hands or "?")
 
@@ -275,6 +283,25 @@ function WAR.UI.setup_lives_hud()
     if not (G.HUD and G.HUD.get_UIE_by_ID) then return end
     local hud_ante = G.HUD:get_UIE_by_ID("hud_ante")
     if not hud_ante then return end
+
+    -- Peace has one shared life and no rival, so that slot stays the ante
+    -- counter vanilla puts there — same label, minus the "/ 8" tail.
+    if WAR.PEACE and WAR.PEACE.active and WAR.PEACE.active() then
+        if hud_ante.children[1] and hud_ante.children[1].children[1] then
+            hud_ante.children[1].children[1].config.text = localize('k_ante')
+        end
+        local prow = hud_ante.children[2]
+        if prow then
+            if prow.children[3] then prow.children[3].config.text = "" end
+            if prow.children[4] then
+                prow.children[4].config.text     = ""
+                prow.children[4].config.ref_table = nil
+                prow.children[4].config.ref_value = nil
+            end
+        end
+        G.HUD:recalculate()
+        return
+    end
 
     WAR.UI.refresh_hud()
 
@@ -324,6 +351,246 @@ function WAR.UI.setup_lives_hud()
     end
 
     G.HUD:recalculate()
+end
+
+-- Peace -------------------------------------------------------------------
+-- The team clears the blind together, so the blind HUD's number becomes the
+-- combined score against the scaled target and the line under it says so. The
+-- partner's own state (hands, discards, money, what they're doing next) lives
+-- behind a hover on the round score, the way vanilla shows its high scores.
+
+WAR.PEACE = WAR.PEACE or {}
+WAR.PEACE.partner = WAR.PEACE.partner or {}
+
+-- The hover box: their hands, discards, money and what they're doing next,
+-- built in the same shape as the score hover (dark panel, white value pills).
+-- Every value is a DynaText over WAR.PEACE.hover, so the box is built once and
+-- then just read — building it per frame queued events and replayed its sound.
+-- Colours follow the HUD they describe: hands blue, discards red, money gold.
+WAR.PEACE.hover = WAR.PEACE.hover or { hands = "?", discards = "?", money = "?", status = "" }
+
+local function _tip_value(colour, ref_key)
+    return { n=G.UIT.O, config={ object = DynaText({
+        string  = { { ref_table = WAR.PEACE.hover, ref_value = ref_key } },
+        colours = { colour }, scale = 0.4, silent = true, pop_in = 0,
+    }) } }
+end
+
+local function _tip_stat(label, colour, ref_key, minw)
+    return { n=G.UIT.C, config={ align="cm", padding=0.03 }, nodes={
+        { n=G.UIT.R, config={ align="cm", padding=0.01 }, nodes={
+            { n=G.UIT.T, config={ align="cm", scale=0.34, colour=G.C.WHITE, text=label } },
+        }},
+        { n=G.UIT.R, config={ align="cm", colour=G.C.UI.BACKGROUND_WHITE, r=0.1, padding=0.04,
+                              minw=minw or 1.5, minh=0.5, emboss=0.05 }, nodes={
+            _tip_value(colour, ref_key),
+        }},
+    }}
+end
+
+function WAR.UI.refresh_partner_values()
+    local p = WAR.PEACE.partner or {}
+    local h = WAR.PEACE.hover
+    h.hands    = tostring(p.hands    or "?")
+    h.discards = tostring(p.discards or "?")
+    h.money    = "$" .. tostring(p.money or "?")
+    h.status   = WAR.PEACE.status_text and WAR.PEACE.status_text(p) or ""
+end
+
+function WAR.UI.partner_hover_def()
+    return { n=G.UIT.ROOT, config={ align="cm", colour=G.C.CLEAR }, nodes={
+        { n=G.UIT.R, config={ padding=0.05, r=0.12, colour=G.C.DYN_UI.MAIN, emboss=0.07 }, nodes={
+            { n=G.UIT.R, config={ align="cm", padding=0.07, r=0.1, colour=lighten(G.C.BLACK, 0.1) }, nodes={
+                { n=G.UIT.R, config={ align="cm" }, nodes={
+                    _tip_stat(localize('war_peace_tip_hands'),    G.C.BLUE,  "hands",    1.3),
+                    _tip_stat(localize('war_peace_tip_discards'), G.C.RED,   "discards", 1.5),
+                    _tip_stat(localize('war_peace_tip_money'),    G.C.MONEY, "money",    1.5),
+                }},
+                -- Status gets the same white area as the numbers, its text dark
+                -- so it stays readable at this size.
+                { n=G.UIT.R, config={ align="cm", padding=0.03 }, nodes={
+                    { n=G.UIT.C, config={ align="cm", colour=G.C.UI.BACKGROUND_WHITE, r=0.1,
+                                          padding=0.05, minw=4.6, minh=0.5, emboss=0.05 }, nodes={
+                        { n=G.UIT.O, config={ object = DynaText({
+                            string  = { { ref_table = WAR.PEACE.hover, ref_value = "status" } },
+                            colours = { G.C.UI.TEXT_DARK }, scale = 0.36, silent = true, pop_in = 0,
+                        }) } },
+                    }},
+                }},
+            }},
+        }},
+    }}
+end
+
+-- Is the pointer on the round-score area? Every element under the row is armed,
+-- so an identity check against that set covers the whole area.
+function WAR.UI.partner_hover_open()
+    local t = G.CONTROLLER and G.CONTROLLER.hovering and G.CONTROLLER.hovering.target
+    return (t ~= nil and WAR.UI._tooltip_set and WAR.UI._tooltip_set[t] == true) or false
+end
+
+-- The score popup is built by whoever is hovered, and only the row carries its
+-- builder. With the whole row collidable the pointer often lands on a child, so
+-- raise the row's popup on its behalf and take it down again on the way out.
+function WAR.UI.sync_score_hover()
+    local row = WAR.UI._tooltip_row
+    if not (row and row.config) then return end
+    local hit = G.CONTROLLER and G.CONTROLLER.hovering and G.CONTROLLER.hovering.target
+    if hit == row then return end          -- vanilla is already driving it
+
+    local build = row.config.cart_hover_func
+    if WAR.UI.partner_hover_open() then
+        if type(build) == "function" and not (row.children and row.children.h_popup) then
+            local ok, def = pcall(build)
+            if ok and def then
+                row.config.h_popup = def
+                row.config.h_popup_config = { align = "cr", offset = { x = 0.2, y = 0 }, parent = row }
+                if Node and Node.hover then Node.hover(row) end
+            end
+        end
+    elseif row.children and row.children.h_popup then
+        row:stop_hover()
+    end
+end
+
+-- Ours gets a box of its own, directly under the round score. Whatever the
+-- score hover draws keeps vanilla's spot untouched, and both are on screen at
+-- the same time instead of fighting over one popup slot. Built on the way in,
+-- taken down on the way out — never rebuilt while it is open.
+function WAR.UI.show_partner_hover()
+    if G.WAR_PARTNER_HOVER then
+        WAR.UI.refresh_partner_values()
+        return
+    end
+    local row = WAR.UI._tooltip_row
+    if not (row and row.T) then return end
+    WAR.UI.refresh_partner_values()
+    -- Below the row: 'bli' puts the box's own bottom at the row's bottom, which
+    -- draws it over the round score, so anchor at the row's top and step down by
+    -- the row's height instead.
+    G.WAR_PARTNER_HOVER = UIBox({
+        definition = WAR.UI.partner_hover_def(),
+        config = { type = "HUD", align = "tli",
+                   offset = { x = 0, y = (row.T.h or 0.9) + 0.06 },
+                   major = row, bond = "Glued" },
+    })
+end
+
+function WAR.UI.hide_partner_hover()
+    if G.WAR_PARTNER_HOVER then
+        G.WAR_PARTNER_HOVER:remove()
+        G.WAR_PARTNER_HOVER = nil
+    end
+end
+
+-- Arm the hover: collision across the whole row subtree (the pointer lands on
+-- the inner chips element, not the row) and nothing on the elements themselves
+-- — the hover popup in that spot belongs to vanilla.
+function WAR.UI.attach_partner_tooltip()
+    if not (G.HUD and G.HUD.get_UIE_by_ID) then return end
+    local row = G.HUD:get_UIE_by_ID("row_dollars_chips")
+    if not row or not row.config then return end
+    -- Re-arming every frame walked the whole HUD subtree 60 times a second.
+    if WAR.UI._tooltip_row == row and WAR.UI._tooltip_set then return end
+
+    local els, set = {}, {}
+    local function arm(el)
+        if not (el and el.config) or set[el] then return end
+        set[el] = true
+        els[#els + 1] = el
+        if el.states and el.states.collide then el.states.collide.can = true end
+        if el.states and el.states.hover   then el.states.hover.can   = true end
+        local kids = el.children
+        if type(kids) == "table" then
+            for _, child in pairs(kids) do arm(child) end
+        end
+    end
+    arm(row)
+    WAR.UI._tooltip_els = els
+    WAR.UI._tooltip_set = set
+    WAR.UI._tooltip_row = row
+end
+
+-- The round-score counter reads G.GAME.chips_text. In Peace it shows the team
+-- total instead, so the number moves the way a played hand would move it —
+-- vanilla's own value stays untouched for scoring and for what we report.
+function WAR.UI.install_peace_chip_display()
+    if WAR.UI._chip_display_wrapped or not G.FUNCS.chip_UI_set then return end
+    local orig = G.FUNCS.chip_UI_set
+    G.FUNCS.chip_UI_set = function(e)
+        if WAR.PEACE and WAR.PEACE.active and WAR.PEACE.active() then
+            local total = WAR.PEACE.team_chips()
+            local text  = WAR.SCORE.format(total)
+            if G.GAME.chips_text ~= text then
+                e.config.scale = math.min(0.8, scale_number(total, 1.1))
+                G.GAME.chips_text = text
+            end
+            return
+        end
+        return orig(e)
+    end
+    WAR.UI._chip_display_wrapped = true
+end
+
+-- Applied once per blind: the requirement number and the hover arming.
+function WAR.UI.setup_peace_hud()
+    if not (WAR.PEACE and WAR.PEACE.active and WAR.PEACE.active()) then return end
+    WAR.UI.install_peace_chip_display()
+    -- The shared deck gets its IDs as soon as the run exists; doing it from a
+    -- queued event lost the event to the run transition.
+    if WAR.DECK_SYNC and not WAR.DECK_SYNC.is_ready() and G.playing_cards and #G.playing_cards > 0 then
+        WAR.DECK_SYNC.assign_ids()
+    end
+    WAR.UI.attach_partner_tooltip()
+    if not (G.HUD_blind and G.HUD_blind.get_UIE_by_ID) then return end
+    WAR.PEACE.refresh_text()
+
+    local count_el = G.HUD_blind:get_UIE_by_ID("HUD_blind_count")
+    if count_el then
+        count_el.config.ref_table = WAR.PEACE
+        count_el.config.ref_value = "blind_text"
+        count_el.config.func      = "war_blind_chip_scale"
+    end
+end
+
+function WAR.UI.disarm_partner_tooltip()
+    local row = WAR.UI._tooltip_row
+    if row and row.children and row.children.h_popup then row:stop_hover() end
+    WAR.UI.hide_partner_hover()
+    WAR.UI._tooltip_els = nil
+    WAR.UI._tooltip_set = nil
+    WAR.UI._tooltip_row = nil
+end
+
+-- Called every frame from Game:update. Keeps the blind HUD armed after vanilla
+-- rebuilds it, and shows our box while the round score is hovered.
+function WAR.UI.tick_peace_hud()
+    if not (WAR.PEACE and WAR.PEACE.active and WAR.PEACE.active()) then
+        WAR.UI.disarm_partner_tooltip()
+        return
+    end
+    WAR.UI.install_peace_chip_display()
+    -- The shared deck gets its IDs as soon as the run exists; doing it from a
+    -- queued event lost the event to the run transition.
+    if WAR.DECK_SYNC and not WAR.DECK_SYNC.is_ready() and G.playing_cards and #G.playing_cards > 0 then
+        WAR.DECK_SYNC.assign_ids()
+    end
+    WAR.UI.attach_partner_tooltip()
+    if not (G.HUD_blind and G.HUD_blind.get_UIE_by_ID) then return end
+    WAR.PEACE.refresh_text()
+
+    local count_el = G.HUD_blind:get_UIE_by_ID("HUD_blind_count")
+    if count_el and count_el.config.ref_value ~= "blind_text" then
+        WAR.UI.setup_peace_hud()
+        return
+    end
+
+    WAR.UI.sync_score_hover()
+    if WAR.UI.partner_hover_open() then
+        WAR.UI.show_partner_hover()
+    else
+        WAR.UI.hide_partner_hover()
+    end
 end
 
 -- Take over G.HUD_blind for the duration of a rival round.

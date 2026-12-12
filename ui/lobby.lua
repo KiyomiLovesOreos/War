@@ -682,7 +682,10 @@ local function war_opts_general_content()
     return { n=G.UIT.ROOT, config={
         emboss=0.05, minh=4, r=0.1, minw=10,
         align="tm", padding=0.2, colour=G.C.BLACK,
-    }, nodes={ lives_ctrl, pvp_ante_ctrl, timer_ctrl }}
+    }, nodes= cfg.gamemode == "peace"
+        and {}   -- peace has no lives/ante/timer; its options are in the Ruleset tab
+        or  { lives_ctrl, pvp_ante_ctrl, timer_ctrl }
+    }
 end
 
 -- Gameplay tab: two pages. Page 1 is the match rules, page 2 decides whether
@@ -717,6 +720,17 @@ local function war_opts_gameplay_content()
 
     local page  = (WAR.LOBBY.opts_page == 2) and 2 or 1
     local nodes = {}
+
+    -- A cooperative blind has no rival rounds, one shared life and no catch-up
+    -- gold, so none of page 1 applies: show the match-shape switches only.
+    if cfg.gamemode == "peace" then
+        nodes[#nodes+1] = war_toggle(localize('war_opt_same_deck'), "same_deck")
+        nodes[#nodes+1] = war_toggle(localize('war_opt_same_seed'), "same_seed")
+        return { n=G.UIT.ROOT, config={
+            emboss=0.05, minh=4, r=0.1, minw=10,
+            align="tm", padding=0.2, colour=G.C.BLACK,
+        }, nodes=nodes}
+    end
 
     if page == 1 then
         nodes[#nodes+1] = war_toggle(localize('war_opt_death_round'),   "death_on_round_loss")
@@ -1329,10 +1343,13 @@ local function war_restore_deck_state()
     end
     -- Put any modded deck back into its own picker (Decksmith's deck contents,
     -- Revo's Vault printer pick) so the screen opens on what this client runs.
+    -- The deck name rides along: deck-gated run-select pages (a deck that
+    -- samples a card, a deck that seeds an edition) only show up when the gate
+    -- points at the deck the screen opens on.
     if WAR.COMPAT then
         if WAR.COMPAT.apply_decksmith then WAR.COMPAT.apply_decksmith(mine.decksmith, back_name) end
         if WAR.COMPAT.apply_printer   then WAR.COMPAT.apply_printer(mine.printer, back_name) end
-        if WAR.COMPAT.apply_pages     then WAR.COMPAT.apply_pages(mine.pages) end
+        if WAR.COMPAT.apply_pages     then WAR.COMPAT.apply_pages(mine.pages, back_name) end
     end
     -- Restore seed into SMODS run selector
     if SMODS and SMODS.RunSelect and SMODS.RunSelect.Setup then
@@ -1599,8 +1616,9 @@ function WAR.UI.create_lobby_panels()
     -- Modded page picks are what a decorated deck draws from (Cryptid's edition,
     -- sticker, suit and seal decks read them while the preview card draws), so
     -- this client's picks have to be in the selector tables before that card is
-    -- built.
-    if WAR.COMPAT and WAR.COMPAT.apply_pages then WAR.COMPAT.apply_pages(mine.pages) end
+    -- built. The deck name goes with them so the deck gate matches the deck the
+    -- panel is showing, which is what gates a sampler deck's page.
+    if WAR.COMPAT and WAR.COMPAT.apply_pages then WAR.COMPAT.apply_pages(mine.pages, mine.back) end
     local stake = tonumber(mine.stake) or 1
     local lives = tonumber(cfg.lives) or 4
     local seed  = (mine.seed and mine.seed ~= "" and mine.seed ~= 0)
@@ -1706,6 +1724,7 @@ function WAR.UI.create_lobby_panels()
         }}, G.C.GREEN, RW, 0)
 
     -- Vertical stack: deck → gap → stake → lives → timer → seed
+    -- (lives and timer are hidden for peace mode)
     local right_content = {
         { n=G.UIT.R, config={ align="cm", r=0.08,
             colour=mix_colours(G.C.RED, G.C.BLACK, 0.7),
@@ -1715,12 +1734,14 @@ function WAR.UI.create_lobby_panels()
         { n=G.UIT.R, config={ minh=0.08 }, nodes={} },
         stake_box,
         { n=G.UIT.R, config={ minh=0.06 }, nodes={} },
-        lives_box,
-        { n=G.UIT.R, config={ minh=0.06 }, nodes={} },
-        timer_box,
-        { n=G.UIT.R, config={ minh=0.06 }, nodes={} },
-        seed_bar,
     }
+    if cfg.gamemode ~= "peace" then
+        right_content[#right_content+1] = lives_box
+        right_content[#right_content+1] = { n=G.UIT.R, config={ minh=0.06 }, nodes={} }
+        right_content[#right_content+1] = timer_box
+        right_content[#right_content+1] = { n=G.UIT.R, config={ minh=0.06 }, nodes={} }
+    end
+    right_content[#right_content+1] = seed_bar
 
     G.WAR_LOBBY_LEFT       = war_panel_box(players_def,              "cli", LOFF,  -1.1, "left")
     G.WAR_LOBBY_SPECTATORS = war_panel_box(spectators_def,           "cli", LOFF,   1.1, "spec")
