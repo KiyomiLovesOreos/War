@@ -5,6 +5,16 @@
 return {
     -- SMODS object descriptions
     descriptions = {
+        Joker = {
+            j_war_missing = {
+                name = "Missing Card",
+                text = {
+                    "There was an issue",
+                    "loading one of your",
+                    "opponent's cards"
+                }
+            }
+        },
         Mod = {
             War = {
                 name = "War",
@@ -400,6 +410,8 @@ return {
             war_better_luck           = "Better luck next time.",
             war_back_to_menu          = "Back to Menu",
             war_ok                    = "OK",
+            war_skips                 = "Skips Taken",
+            war_spent                 = "Money Spent",
 
             -- Error / info messages
             war_could_not_join        = "Could not join: ",

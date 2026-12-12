@@ -1313,6 +1313,9 @@ end
 
 -- General WAR Mod Calculate - Typically used for achievement unlocks
 WAR.calculate = function(self, context)
+    if context.money_altered and context.from_shop and context.amount < 0 then
+        G.GAME.war_dollars_spent = (G.GAME.war_dollars_spent or 0) + (-context.amount)
+    end
     -- WAR.RULESETS["xmas"]["calculate"](self, context) was using for testing
     local practice = WAR.practice_run()
     if WAR.GAME.active or practice then
