@@ -144,84 +144,202 @@ local function _fmt_score(n)
     return string.format("%d", math.floor(n))
 end
 
-local function _card_node(key, cw, ch, fallback_name)
-    local center = G.P_CENTERS and G.P_CENTERS[key]
-    if not center then
-        -- Center not found (mod not loaded on this client).
-        -- Show the vanilla locked-card placeholder so it still looks like a
-        -- card slot rather than a bare text label (mismatched mod list case).
-        local lock_center = G.P_CENTERS and G.P_CENTERS["locked"]
-        if lock_center then
-            local ok2, lcard = pcall(Card, 0, 0, cw, ch, nil, lock_center)
-            if ok2 and lcard then
-                lcard.states.drag.can    = false
-                lcard.states.collide.can = false
-                lcard.states.hover.can   = false
-                lcard.T.r = 0
-                return { n=G.UIT.O, config={ object=lcard, minh=ch, minw=cw } }
-            end
-        end
-        -- Locked center also unavailable: last-resort text.
-        local label = fallback_name or key
-        return { n=G.UIT.T, config={ text=label, scale=0.22, colour=G.C.UI.TEXT_INACTIVE } }
-    end
-    -- Force the center to appear unlocked/discovered before construction.
-    -- After exit_war_profile(), _relock_sweep sets modded centers back to
-    -- unlocked=false. Card objects reference the center directly, so we must
-    -- leave it unlocked — the end screen is temporary and the game resets
-    -- profile state on menu transition anyway.
-    center.unlocked  = true
-    center.discovered = true
-    local ok, card = pcall(Card, 0, 0, cw, ch, nil, center)
+SMODS.Joker({
+    key = "missing",
+    no_collection = true,
+    in_pool = function (self, args)
+        return false
+    end,
+})
+
+local function _card_node(key, scale, area)
+    local ok, card = pcall(SMODS.create_card, { key = key, bypass_discovery_center = true, scale = { w = scale, h = scale }, blockable = false, skip_materialize = true, area = area, no_edition = true })
     if not ok or not card then
-        -- Center found but Card construction failed (e.g. modded atlas issue):
-        -- fall back to the display name so the joker still appears as text.
-        local label = fallback_name or center.name or key
-        return { n=G.UIT.T, config={ text=label, scale=0.22, colour=G.C.UI.TEXT_INACTIVE } }
+        -- Card construction failed (e.g. modded atlas issue):
+        return SMODS.create_card({ key = "j_war_missing", bypass_discovery_center = true, scale = { w = scale, h = scale }, blockable = false, skip_materialize = true, area = area, no_edition = true })
     end
-    card.states.drag.can    = false
-    card.states.collide.can = false
-    card.states.hover.can   = false
-    card.T.r = 0
-    return { n=G.UIT.O, config={ object=card, minh=ch, minw=cw } }
+    return card
 end
 
-local function _card_row(keys, cw, ch, names)
-    if not keys or #keys == 0 then return nil end
-    local nodes = {}
-    for i, key in ipairs(keys) do
-        local name = names and names[i]
-        local node = _card_node(key, cw, ch, name)
-        if node then nodes[#nodes+1] = { n=G.UIT.C, config={ padding=0.04 }, nodes={ node } } end
+local function _card_row(keys, scale, area_width_scale)
+    local area = CardArea(0, 0, G.CARD_W * area_width_scale * scale, G.CARD_H * scale, { card_limit = math.huge, type = "title_2", highlight_limit = 0, collection = true })
+    for _, key in ipairs(keys) do
+        local c = _card_node(key, scale, area)
+        area:emplace(c)
     end
-    if #nodes == 0 then return nil end
-    return { n=G.UIT.R, config={ align="cm", padding=0.03 }, nodes=nodes }
+    return { n=G.UIT.R, config={ align="cm" }, nodes={
+        { n=G.UIT.O, config = { object = area } }
+    }}
 end
+
+local function _area_display(keys, scale, width_scale, label_key)
+    return {
+        n = G.UIT.C,
+        config = { padding = 0.05 },
+        nodes = {
+            {
+                n = G.UIT.C,
+                config = { padding = 0.1, colour = darken(G.C.BLACK, 0.1), r = 0.1 },
+                nodes = {
+                    {
+                        n = G.UIT.R,
+                        config = { align = "cm" },
+                        nodes = {
+                            {
+                                n = G.UIT.T,
+                                config = {
+                                    text = localize(label_key),
+                                    colour = G.C.UI.TEXT_LIGHT,
+                                    scale = 0.3,
+                                }
+                            },
+                        }
+                    },
+                    _card_row(keys, scale, width_scale)
+                }
+            }
+        }
+    }
+end
+
+local function _build_stat(stat, amount, minw, args)
+    local label = ""
+    local num_minw = 1.5
+    local num_display = {}
+    local minh = 0.4
+    if stat == "most_played_hand" then
+        label = localize('ph_score_poker_hand')
+        num_display = {
+            {n=G.UIT.O, config={object = DynaText({string = {amount.most_played_hand_amt < 1 and amount.most_played_hand or localize(amount.most_played_hand,'poker_hands')}, colours = {G.C.WHITE}, shadow = true, float = true, scale = 0.5, maxw = 2.5})}},
+            {n=G.UIT.T, config={text = " ("..amount.most_played_hand_amt..")", scale = 0.4, colour = G.C.JOKER_GREY}}
+        }
+        minh = 0.6
+        num_minw = 3.3
+    elseif stat == "skips" then
+        label = localize("war_skips")
+        num_display = {
+            {n=G.UIT.O, config={object = DynaText({string = {number_format(amount)}, colours = {G.C.FILTER},shadow = true, float = true, scale = score_number_scale(0.6, amount)})}}
+        }
+    elseif stat == "rerolls" then
+        label = localize("ph_score_times_rerolled")
+        num_display = {
+            {n=G.UIT.O, config={object = DynaText({string = {number_format(amount)}, colours = {G.C.GREEN},shadow = true, float = true, scale = score_number_scale(0.6, amount)})}}
+        }
+    elseif stat == "purchases" then
+        label = localize("ph_score_cards_purchased")
+        num_display = {
+            {n=G.UIT.O, config={object = DynaText({string = {number_format(amount)}, colours = {G.C.GOLD},shadow = true, float = true, scale = score_number_scale(0.6, amount)})}}
+        }
+    elseif stat == "played" then
+        label = localize("ph_score_cards_played")
+        num_display = {
+            {n=G.UIT.O, config={object = DynaText({string = {number_format(amount)}, colours = {G.C.BLUE},shadow = true, float = true, scale = score_number_scale(0.6, amount)})}}
+        }
+    elseif stat == "discarded" then
+        label = localize("ph_score_cards_discarded")
+        num_display = {
+            {n=G.UIT.O, config={object = DynaText({string = {number_format(amount)}, colours = {G.C.RED},shadow = true, float = true, scale = score_number_scale(0.6, amount)})}}
+        }
+    elseif stat == "spent" then
+        label = localize("war_spent")
+        num_display = {
+            {n=G.UIT.O, config={object = DynaText({string = {"$"..number_format(amount)}, colours = {G.C.GOLD},shadow = true, float = true, scale = score_number_scale(0.6, amount)})}}
+        }
+    elseif stat == "score" then
+        label = localize("war_highest_pvp")
+        local chip_sprite = Sprite(0,0,0.35,0.35,G.ASSET_ATLAS["ui_"..(G.SETTINGS.colourblind_option and 2 or 1)], {x=0, y=0})
+        chip_sprite.states.drag.can = false
+        num_display = {
+            {n=G.UIT.C, config={align = "cm"}, nodes={
+                {n=G.UIT.O, config={w=0.35,h=0.35 , object = chip_sprite}}
+            }},
+            {n=G.UIT.C, config={align = "cm"}, nodes={
+                {n=G.UIT.O, config={object = DynaText({string = {number_format(amount)}, colours = {G.C.RED},shadow = true, float = true, scale = score_number_scale(0.8, amount)})}},
+            }},
+        }
+        if args and args.is_record then
+            num_display[#num_display+1] = {n=G.UIT.T, config={text = localize("war_score_new_record"), scale = 0.4, colour = G.C.JOKER_GREY}}
+        end
+        num_minw = 3.3
+        minh = 0.6
+    elseif stat == "seed" then
+        label = localize("k_seed")
+        num_display = {
+            {n=G.UIT.O, config={object = DynaText({string = {amount}, colours = {G.GAME.seeded and G.C.RED or G.C.UI.TEXT_LIGHT },shadow = true, float = true, scale = score_number_scale(0.6, amount)})}}
+        }
+    elseif stat == "ante" then
+        label = localize("k_ante")
+        num_display = {
+            {n=G.UIT.O, config={object = DynaText({string = {number_format(amount)}, colours = {G.C.FILTER},shadow = true, float = true, scale = score_number_scale(0.6, amount)})}}
+        }
+    elseif stat == "round" then
+        label = localize("k_round")
+        num_display = {
+            {n=G.UIT.O, config={object = DynaText({string = {number_format(amount)}, colours = {G.C.FILTER},shadow = true, float = true, scale = score_number_scale(0.6, amount)})}}
+        }
+    elseif stat == "lives" then
+        label = localize('war_panel_lives_label')
+        num_display = {
+            {n=G.UIT.O, config={object = DynaText({string = {number_format(amount)}, colours = {amount > 0 and G.C.GREEN or G.C.RED},shadow = true, float = true, scale = score_number_scale(0.6, amount)})}}
+        }
+    end
+    local label_minw = minw - num_minw - 0.15
+    return {
+        n = G.UIT.R,
+        config = { align = "cm", padding = 0.05, r = 0.1, colour = darken(G.C.JOKER_GREY, 0.1), emboss = 0.05, minw = minw },
+        nodes = {
+            {
+                n = G.UIT.C,
+                config = { align = "cm", minw = label_minw },
+                nodes = {
+                    {
+                        n = G.UIT.T,
+                        config = {
+                            text = label,
+                            scale = 0.4,
+                            colour = G.C.UI.TEXT_LIGHT,
+                            shadow = true
+                        }
+                    }
+                }
+            },
+            {
+                n = G.UIT.C,
+                config = { padding = 0.05, emboss = 0.05, r = 0.1, minh = minh, colour = G.C.BLACK, align = "cm", minw = num_minw },
+                nodes = num_display
+            }
+        }
+    }
+end
+
+-- SMODS.current_mod.extra_tabs = function()
+-- 	return {
+-- 		{
+-- 			label = "Test",
+-- 			tab_definition_function = function()
+-- 				return WAR.test_ui_def()
+-- 			end,
+-- 		},
+-- 	}
+-- end
+
+-- WAR.test_ui_def = function()
+-- 	return {
+-- 		n = G.UIT.ROOT,
+-- 		config = { colour = G.C.CLEAR, align = "cm" },
+-- 		nodes = {
+-- 			_build_stat("spent", 100, 5)
+-- 		},
+-- 	}
+-- end
 
 -- One player's board panel.
 local function _board_panel(name, ante, lives, score, is_record, board)
-    local cw = (G.CARD_W or 0.73) * 0.7
-    local ch = (G.CARD_H or 1.0)  * 0.7
-
+    local scale = 0.7
+    print(score)
     local rows = {
         { n=G.UIT.R, config={ align="cm", padding=0.04 }, nodes={
             { n=G.UIT.T, config={ text=name, scale=0.42, colour=G.C.UI.TEXT_LIGHT, shadow=true }},
-        }},
-        { n=G.UIT.R, config={ align="cm", padding=0.03 }, nodes={
-            { n=G.UIT.T, config={
-                text   = "Ante " .. tostring(ante or 1) .. "   "
-                         .. tostring(lives or 0) .. " " .. localize('war_panel_lives_label'),
-                scale  = 0.3,
-                colour = (lives or 0) > 0 and G.C.GREEN or G.C.RED,
-            }},
-        }},
-        { n=G.UIT.R, config={ align="cm", padding=0.03 }, nodes={
-            { n=G.UIT.T, config={
-                text   = _fmt_score(score or 0),
-                scale  = 0.42,
-                colour = is_record and G.C.GOLD or G.C.UI.TEXT_LIGHT,
-                shadow = is_record or nil,
-            }},
         }},
     }
 
@@ -232,17 +350,80 @@ local function _board_panel(name, ante, lives, score, is_record, board)
     end
 
     if board then
-        local joker_row = _card_row(board.jokers, cw, ch, board.joker_names)
-        rows[#rows+1] = joker_row or { n=G.UIT.R, config={ align="cm", padding=0.04 }, nodes={
-            { n=G.UIT.T, config={ text=localize('war_end_board_empty'), scale=0.28, colour=G.C.UI.TEXT_INACTIVE }},
+        local main = {}
+        main[#main+1] = { n=G.UIT.R, config={ align="cm", padding=0.05 }, nodes={
+            {
+                n = G.UIT.C,
+                config = { padding = 0.15, align = "cm" },
+                nodes = {
+                    _build_stat("score", score or 0, G.CARD_W * 4.6 * scale)
+                }
+            },
+            {
+                n = G.UIT.C,
+                config = { padding = 0.15, align = "cm" },
+                nodes = {
+                    _build_stat("most_played_hand", {most_played_hand = board.most_played_hand, most_played_hand_amt = board.most_played_hand_amt}, G.CARD_W * 4.6 * scale),
+                }
+            },
         }}
-        local consm_row = _card_row(board.consumables, cw * 0.78, ch * 0.78)
-        if consm_row then rows[#rows+1] = consm_row end
-        if board.deck then
-            rows[#rows+1] = { n=G.UIT.R, config={ align="cm", padding=0.03 }, nodes={
-                { n=G.UIT.T, config={ text=board.deck, scale=0.28, colour=G.C.UI.TEXT_INACTIVE }},
-            }}
-        end
+        main[#main+1] = { n=G.UIT.R, config={ align="cm", padding=0.05 }, nodes={
+            _area_display(board.jokers, scale, 5, "war_jokers"),
+            _area_display(board.consumables, scale, 2, "war_consumables"),
+            {
+                n = G.UIT.C,
+                config = { padding = 0.05, align = "cm" },
+                nodes = {
+                    {
+                        n = G.UIT.C,
+                        config = { padding = 0.1 },
+                        nodes = {
+                            _build_stat("ante", ante, G.CARD_W * 2 * scale),
+                            _build_stat("round", board.round, G.CARD_W * 2 * scale),
+                            _build_stat("lives", lives, G.CARD_W * 2 * scale),
+                        }
+                    }
+                }
+            },
+        }}
+        main[#main+1] = { n=G.UIT.R, config={ align="cm", padding=0.05 }, nodes={
+            _area_display(board.vouchers, scale, 3, "war_vouchers"),
+            {
+                n = G.UIT.C,
+                config = { padding = 0.05, align = "cm" },
+                nodes = {
+                    {
+                        n = G.UIT.C,
+                        config = { padding = 0.1 },
+                        nodes = {
+                            _build_stat("played", board.played, G.CARD_W * 3 * scale),
+                            _build_stat("discarded", board.discarded, G.CARD_W * 3 * scale),
+                            _build_stat("purchases", board.purchases, G.CARD_W * 3 * scale),
+                        }
+                    }
+                }
+            },
+            {
+                n = G.UIT.C,
+                config = { padding = 0.05, align = "cm" },
+                nodes = {
+                    {
+                        n = G.UIT.C,
+                        config = { padding = 0.1 },
+                        nodes = {
+                            _build_stat("skips", board.skips, G.CARD_W * 3 * scale),
+                            _build_stat("rerolls", board.rerolls, G.CARD_W * 3 * scale),
+                            _build_stat("spent", board.spent, G.CARD_W * 3 * scale),
+                        }
+                    }
+                }
+            },
+        }}
+        rows[#rows+1] = {
+            n = G.UIT.R,
+            config = { align = "cm" },
+            nodes = main
+        }
     else
         rows[#rows+1] = { n=G.UIT.R, config={ align="cm", padding=0.08 }, nodes={
             { n=G.UIT.T, config={ text=localize('war_end_board_waiting'), scale=0.28, colour=G.C.UI.TEXT_INACTIVE }},
@@ -251,7 +432,7 @@ local function _board_panel(name, ante, lives, score, is_record, board)
 
     return {
         n=G.UIT.C,
-        config={ align="tm", minw=5.5, r=0.1, padding=0.14, colour=G.C.BLACK, emboss=0.05 },
+        config={ align="tm", minw=5.5, r=0.1, padding=0.1, colour=G.C.BLACK, emboss=0.05 },
         nodes=rows,
     }
 end
@@ -268,7 +449,7 @@ local function _end_game_screen(won)
     local my_name  = WAR.SYNC.my_username()
     local opp_name = r.opp_name or localize('war_end_opponent')
     local view_opp = WAR.GAME._end_view ~= "mine"
-
+    print(WAR.GAME.enemy_stats)
     local name, ante, lives, score, is_rec, board
     if view_opp then
         name   = opp_name
@@ -307,13 +488,14 @@ local function _end_game_screen(won)
                     maxw    = 6.5,
                 }) }},
             }},
-            { n=G.UIT.R, config={ align="cm", padding=0.08 }, nodes={
+            { n=G.UIT.R, config={ align="cm", padding=0.1 }, nodes={
                 { n=G.UIT.T, config={
                     text   = won and localize('war_defeated_opp') or localize('war_better_luck'),
                     scale  = 0.42,
                     colour = G.C.UI.TEXT_LIGHT,
                 }},
             }},
+            { n=G.UIT.R, config={ align="cm", minh=0.1 }, nodes={} },
             UIBox_button({
                 label  = { view_opp and localize('war_end_view_mine') or localize('war_end_view_opp') },
                 button = "war_end_toggle_view",
@@ -321,7 +503,7 @@ local function _end_game_screen(won)
                 minw = 3.5, minh = 0.6, scale = 0.34,
                 focus_args = { snap_to = true },
             }),
-            { n=G.UIT.R, config={ align="cm", padding=0.08 }, nodes={
+            { n=G.UIT.R, config={ align="cm", padding=0.1 }, nodes={
                 _board_panel(name, ante, lives, score, is_rec, board),
             }},
             { n=G.UIT.R, config={ align="cm", minh=0.1 }, nodes={} },

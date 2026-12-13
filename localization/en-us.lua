@@ -5,6 +5,16 @@
 return {
     -- SMODS object descriptions
     descriptions = {
+        Joker = {
+            j_war_missing = {
+                name = "Missing Card",
+                text = {
+                    "There was an issue",
+                    "loading one of your",
+                    "opponent's cards"
+                }
+            }
+        },
         Mod = {
             War = {
                 name = "War",
@@ -354,7 +364,7 @@ return {
             war_panel_stake           = "Stake",
             war_panel_seed            = "Seed",
             war_panel_seed_random     = "Random Seed",
-            war_panel_lives_label     = "lives",
+            war_panel_lives_label     = "Lives",
             war_panel_hp_label        = "HP",
             war_panel_timer_off       = "Timer: Off",
             war_panel_timer_label     = "Timer",
@@ -370,8 +380,8 @@ return {
             war_tab_deck_choice       = "Choose Deck",
             war_end_ante              = "Ante",
             war_end_new_record        = "New Record!",
-            war_end_view_mine         = "My Board",
-            war_end_view_opp          = "Their Board",
+            war_end_view_mine         = "View My Board",
+            war_end_view_opp          = "View Their Board",
             war_end_opponent          = "Opponent",
 
             -- In-run HUD
@@ -400,6 +410,12 @@ return {
             war_better_luck           = "Better luck next time.",
             war_back_to_menu          = "Back to Menu",
             war_ok                    = "OK",
+            war_skips                 = "Skips Taken",
+            war_spent                 = "Money Spent",
+            war_jokers                = "Jokers",
+            war_consumables           = "Consumables",
+            war_vouchers              = "Vouchers",
+            war_highest_pvp           = "Best PVP Score",
 
             -- Error / info messages
             war_could_not_join        = "Could not join: ",

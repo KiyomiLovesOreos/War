@@ -450,10 +450,10 @@ function WAR.GAME.my_board()
         most_played_hand     = handname,
         most_played_hand_amt = amount,
         skips                = (G.GAME and G.GAME.skips) or 0,
-        rerolls              = rs.times_rerolled or 0,
-        purchases            = rs.cards_purchased or 0,
-        played               = rs.cards_played or 0,
-        discarded            = rs.cards_discarded or 0,
+        rerolls              = rs.times_rerolled.amt or 0,
+        purchases            = rs.cards_purchased.amt or 0,
+        played               = rs.cards_played.amt or 0,
+        discarded            = rs.cards_discarded.amt or 0,
         spent                = (G.GAME and G.GAME.war_dollars_spent) or 0,
         round                = (G.GAME and G.GAME.round) or 0,
     }
@@ -1313,6 +1313,9 @@ end
 
 -- General WAR Mod Calculate - Typically used for achievement unlocks
 WAR.calculate = function(self, context)
+    if context.money_altered and context.from_shop and context.amount < 0 then
+        G.GAME.war_dollars_spent = (G.GAME.war_dollars_spent or 0) + (-context.amount)
+    end
     -- WAR.RULESETS["xmas"]["calculate"](self, context) was using for testing
     local practice = WAR.practice_run()
     if WAR.GAME.active or practice then
