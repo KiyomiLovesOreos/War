@@ -210,8 +210,8 @@ local function _build_stat(stat, amount, minw, args)
     if stat == "most_played_hand" then
         label = localize('ph_score_poker_hand')
         num_display = {
-            {n=G.UIT.O, config={object = DynaText({string = {amount.most_played_hand_amt < 1 and amount.most_played_hand or localize(amount.most_played_hand,'poker_hands')}, colours = {G.C.WHITE}, shadow = true, float = true, scale = 0.5, maxw = 2.5})}},
-            {n=G.UIT.T, config={text = " ("..amount.most_played_hand_amt..")", scale = 0.4, colour = G.C.JOKER_GREY}}
+            {n=G.UIT.O, config={object = DynaText({string = {amount.most_played_hand_amt < 1 and amount.most_played_hand or localize(amount.most_played_hand,'poker_hands')}, colours = {G.C.WHITE}, shadow = true, float = true, scale = 0.45, maxw = 2.5})}},
+            {n=G.UIT.T, config={text = " ("..amount.most_played_hand_amt..")", scale = 0.35, colour = G.C.JOKER_GREY}}
         }
         minh = 0.6
         num_minw = 3.3

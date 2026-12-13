@@ -429,22 +429,12 @@ function G.UIDEF.war_lobby_bar()
     -- Gray  = nobody has readied yet (or only self is ready, waiting for peer)
     -- Red   = opponent is ready and waiting on you
     -- Green = both ready, game starting
-    local ready_col
-    if not can_ready then
-        ready_col = G.C.GREY
-    elseif WAR.LOBBY.ready and WAR.LOBBY.peer_ready then
-        ready_col = G.C.GREEN
-    elseif WAR.LOBBY.peer_ready then
-        ready_col = G.C.RED
-    elseif WAR.LOBBY.ready then
-        ready_col = G.C.ORANGE
-    else
-        ready_col = G.C.GREY
-    end
+    local ready_col = G.C.GREY
     local slot1 = UIBox_button({
         id="war_lobby_s1", col=true,
         label={WAR.LOBBY.ready and localize('war_unready') or localize('war_ready')},
         button=can_ready and "war_lobby_ready" or nil,
+        func = "war_update_lobby_ready",
         colour=ready_col,
         minw=3.5, minh=1.55, scale=0.5,
     })
@@ -503,18 +493,29 @@ function G.UIDEF.war_lobby_bar()
     }
 end
 
+function G.FUNCS.war_update_lobby_ready(e)
+    local is_host  = WAR.LOBBY.is_host
+    local has_peer = WAR.LOBBY.guest_name ~= nil
+    local can_ready = not is_host or has_peer
+    local ready_col
+    if not can_ready then
+        ready_col = G.C.GREY
+        e.config.button = nil
+    elseif WAR.LOBBY.ready and WAR.LOBBY.peer_ready then
+        ready_col = G.C.GREEN
+        e.config.button = "war_lobby_ready"
+    elseif WAR.LOBBY.ready then
+        ready_col = G.C.ORANGE
+        e.config.button = "war_lobby_ready"
+    else
+        ready_col = G.C.BLUE
+        e.config.button = "war_lobby_ready"
+    end
+    e.config.colour = ready_col
+end
+
 function G.FUNCS.war_lobby_ready(e)
     WAR.LOBBY.ready = not WAR.LOBBY.ready
-    -- Mirror the same gray/red/green logic as the bar builder
-    if WAR.LOBBY.ready and WAR.LOBBY.peer_ready then
-        e.config.colour = G.C.GREEN
-    elseif WAR.LOBBY.peer_ready then
-        e.config.colour = G.C.RED
-    elseif WAR.LOBBY.ready then
-        e.config.colour = G.C.ORANGE
-    else
-        e.config.colour = G.C.GREY
-    end
     e.children[1].children[1].config.text = WAR.LOBBY.ready and localize('war_unready') or localize('war_ready')
     e.UIBox:recalculate()
     WAR.NET.send({ action = WAR.LOBBY.ready and "ready" or "unready" })
@@ -808,11 +809,27 @@ end
 function G.UIDEF.war_options_popup(back_func)
     local top = {}
     if not WAR.LOBBY.is_host then
-        top[1] = { n=G.UIT.R, config={ align="cm", padding=0.3 }, nodes={
-            { n=G.UIT.T, config={
-                text=localize('war_host_only'),
-                scale=0.5, colour=G.C.UI.TEXT_LIGHT, shadow=true,
-            }},
+        top[1] = { n=G.UIT.R, config={ align="cm" }, nodes={
+            {
+                n = G.UIT.C,
+                config = { align = "cm" },
+                nodes = {
+                    {
+                        n = G.UIT.R,
+                        config = { padding = 0.1 },
+                        nodes = {
+                            { n=G.UIT.T, config={
+                                text=localize('war_host_only'),
+                                scale=0.5, colour=G.C.UI.TEXT_LIGHT, shadow=true,
+                            }},
+                        }
+                    },
+                    {
+                        n = G.UIT.R,
+                        config = { minw = 0.5, minh = 0.6 },
+                    },
+                }
+            },
         }}
     end
 
