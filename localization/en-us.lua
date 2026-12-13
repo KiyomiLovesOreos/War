@@ -364,7 +364,7 @@ return {
             war_panel_stake           = "Stake",
             war_panel_seed            = "Seed",
             war_panel_seed_random     = "Random Seed",
-            war_panel_lives_label     = "lives",
+            war_panel_lives_label     = "Lives",
             war_panel_hp_label        = "HP",
             war_panel_timer_off       = "Timer: Off",
             war_panel_timer_label     = "Timer",
@@ -412,6 +412,10 @@ return {
             war_ok                    = "OK",
             war_skips                 = "Skips Taken",
             war_spent                 = "Money Spent",
+            war_jokers                = "Jokers",
+            war_consumables           = "Consumables",
+            war_vouchers              = "Vouchers",
+            war_highest_pvp           = "Best PVP Score",
 
             -- Error / info messages
             war_could_not_join        = "Could not join: ",
