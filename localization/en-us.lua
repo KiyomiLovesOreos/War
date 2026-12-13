@@ -380,8 +380,8 @@ return {
             war_tab_deck_choice       = "Choose Deck",
             war_end_ante              = "Ante",
             war_end_new_record        = "New Record!",
-            war_end_view_mine         = "My Board",
-            war_end_view_opp          = "Their Board",
+            war_end_view_mine         = "View My Board",
+            war_end_view_opp          = "View Their Board",
             war_end_opponent          = "Opponent",
 
             -- In-run HUD
