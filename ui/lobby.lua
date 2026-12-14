@@ -785,7 +785,7 @@ local function war_opts_bans_content()
         emboss=0.05, minh=4, r=0.1, minw=10,
         align="tm", padding=0.2, colour=G.C.BLACK,
     }, nodes={
-        { n=G.UIT.C, config={ align="tl" }, nodes=WAR.UI.bans_panel(
+        { n=G.UIT.C, config={ align="cm" }, nodes=WAR.UI.bans_panel(
             WAR.LOBBY.config.gamemode, WAR.LOBBY.config.ruleset) },
     }}
 end

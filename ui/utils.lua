@@ -171,4 +171,103 @@ function WAR.UI.mini_blind(center, size, node)
     })
 end
 
+function WAR.UI.cardarea_with_scrollbar(area, maxw)
+    local box = SMODS.UIScrollBox({
+        content = {
+            definition = {
+                n = G.UIT.ROOT,
+                config = { align = "cm", colour = G.C.CLEAR, padding = 0.1 },
+                nodes = {
+                    {
+                        n = G.UIT.O,
+                        config = { object = area },
+                    },
+                },
+            },
+            config = { align = "cm" },
+        },
+        overflow = {
+            node_config = {
+                maxw = maxw,
+                r = 0.1,
+            },
+        },
+    })
+    return {
+        n = G.UIT.C,
+        config = {
+            padding = 0.1,
+            align = "cm"
+        },
+        nodes = {
+            {
+                n = G.UIT.R,
+                nodes = {
+                    {
+                        n = G.UIT.O,
+                        config = {
+                            object = box
+                        }
+                    }
+                },
+            },
+            box.T.w > maxw and SMODS.GUI.scrollbar({
+                w = maxw,
+                bg_colour = { 0, 0, 0, 0.15 },
+                knob_colour = G.C.FILTER,
+                scroll_collision_obj = box,
+                horizontal = true,
+                h = 0.2,
+            }) or nil
+        },
+    }
+end
+
+function WAR.UI.ui_with_scrollbar(ui, maxw)
+    local box = SMODS.UIScrollBox({
+        content = {
+            definition = {
+                n = G.UIT.ROOT,
+                config = { align = "cm", colour = G.C.CLEAR, padding = 0.1 },
+                nodes = ui,
+            },
+            config = { align = "cm" },
+        },
+        overflow = {
+            node_config = {
+                maxw = maxw,
+                r = 0.1,
+            },
+        },
+    })
+    return {
+        n = G.UIT.C,
+        config = {
+            padding = 0.1,
+            align = "cm"
+        },
+        nodes = {
+            {
+                n = G.UIT.R,
+                nodes = {
+                    {
+                        n = G.UIT.O,
+                        config = {
+                            object = box
+                        }
+                    }
+                },
+            },
+            box.T.w > maxw and SMODS.GUI.scrollbar({
+                w = maxw,
+                bg_colour = { 0, 0, 0, 0.15 },
+                knob_colour = G.C.FILTER,
+                scroll_collision_obj = box,
+                horizontal = true,
+                h = 0.2,
+            }) or nil
+        },
+    }
+end
+
 WAR.log("[WAR] ui/utils loaded")
