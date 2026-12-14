@@ -2185,7 +2185,8 @@ function WAR.UI.update_connection_status()
     G.HUD_war_connection:align_to_major()
 end
 
--- Patch lobby show/hide so the indicator and panels stay current.
+-- Patch lobby show/hide so the indicator, panels and background stay current.
+
 local _war_orig_show_lobby = WAR.UI.show_lobby
 function WAR.UI.show_lobby(definition)
     _war_orig_show_lobby(definition)
@@ -2198,6 +2199,23 @@ function WAR.UI.hide_lobby()
     _war_orig_hide_lobby()
     WAR.UI.remove_lobby_panels()
     WAR.UI.update_connection_status()
+    -- If the connection dropped while in the lobby, schedule a reconnect.
+    if not WAR.NET.connected() and not WAR.GAME.active and not WAR.LOBBY.code
+    and G.E_MANAGER and Event then
+        G.E_MANAGER:add_event(Event({
+            trigger = "after", delay = 15, timer = "REAL", blockable = false,
+            func = function()
+                if not WAR.NET.connected() and not WAR.GAME.active and not WAR.LOBBY.code then
+                    WAR.AUTH.auto_login(function()
+                        if WAR.UI.update_connection_status then
+                            WAR.UI.update_connection_status()
+                        end
+                    end)
+                end
+                return true
+            end,
+        }))
+    end
 end
 
 WAR.log("[WAR] ui/lobby loaded")

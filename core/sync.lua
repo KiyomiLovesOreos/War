@@ -57,6 +57,24 @@ function WAR.NET.on_relay_disconnected()
         end
     end
     if WAR.UI.update_connection_status then WAR.UI.update_connection_status() end
+    -- Sitting idle at the main menu (no active game, no lobby): schedule one
+    -- silent reconnect attempt. Covers relay restarts and brief network blips
+    -- that happen while the user is in the menu between matches.
+    if not WAR.GAME.active and not WAR.LOBBY.code and G.E_MANAGER and Event then
+        G.E_MANAGER:add_event(Event({
+            trigger  = "after", delay = 15, timer = "REAL", blockable = false,
+            func = function()
+                if not WAR.NET.connected() and not WAR.GAME.active and not WAR.LOBBY.code then
+                    WAR.AUTH.auto_login(function()
+                        if WAR.UI.update_connection_status then
+                            WAR.UI.update_connection_status()
+                        end
+                    end)
+                end
+                return true
+            end,
+        }))
+    end
 end
 
 function WAR.SYNC.tick()
@@ -541,6 +559,16 @@ function WAR.SYNC.tick()
                 WAR.DECK_SYNC.on_deck_change(m)
             end
 
+        elseif a == "deckSnapshot" then
+            if WAR.DECK_SYNC then
+                WAR.DECK_SYNC.on_snapshot(m)
+            end
+
+        elseif a == "handSnapshot" then
+            if WAR.DECK_SYNC then
+                WAR.DECK_SYNC.on_hand_snapshot(m)
+            end
+
         elseif a == "handLevel" then
             -- Peer used a Planet card; apply the level-up locally.
             local hand  = m.hand
@@ -589,10 +617,13 @@ function WAR.SYNC.on_start_game(m)
     WAR.MODCOMPAT._state  = {}
     -- Clear any stale end-screen state from the previous match. Without this,
     -- refresh_end_screen fires when enemyStats arrives and re-shows the old screen.
-    WAR.GAME._end_screen      = nil
-    WAR.GAME._end_won         = nil
-    WAR.GAME._stats_refreshed = nil
+    WAR.GAME._end_screen        = nil
+    WAR.GAME._end_won           = nil
+    WAR.GAME._stats_refreshed   = nil
     WAR.GAME._my_board_snapshot = nil
+    WAR.GAME.enemy_stats         = nil
+    WAR.GAME.enemy_deck_snapshot = nil
+    WAR.GAME.enemy_hand_levels   = nil
 
     if m.lives     then WAR.LOBBY.config.lives     = tonumber(m.lives) end
     if m.seed      then WAR.LOBBY.config.seed      = m.seed end

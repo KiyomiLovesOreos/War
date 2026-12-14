@@ -144,14 +144,6 @@ local function _fmt_score(n)
     return string.format("%d", math.floor(n))
 end
 
-SMODS.Joker({
-    key = "missing",
-    no_collection = true,
-    in_pool = function (self, args)
-        return false
-    end,
-})
-
 local function _card_node(key, scale, area)
     local ok, card = pcall(SMODS.create_card, { key = key, bypass_discovery_center = true, scale = { w = scale, h = scale }, blockable = false, skip_materialize = true, area = area, no_edition = true })
     if not ok or not card then
@@ -336,7 +328,6 @@ end
 -- One player's board panel.
 local function _board_panel(name, ante, lives, score, is_record, board)
     local scale = 0.7
-    print(score)
     local rows = {
         { n=G.UIT.R, config={ align="cm", padding=0.04 }, nodes={
             { n=G.UIT.T, config={ text=name, scale=0.42, colour=G.C.UI.TEXT_LIGHT, shadow=true }},
@@ -449,7 +440,6 @@ local function _end_game_screen(won)
     local my_name  = WAR.SYNC.my_username()
     local opp_name = r.opp_name or localize('war_end_opponent')
     local view_opp = WAR.GAME._end_view ~= "mine"
-    print(WAR.GAME.enemy_stats)
     local name, ante, lives, score, is_rec, board
     if view_opp then
         name   = opp_name

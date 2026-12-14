@@ -12,6 +12,103 @@ WAR.DECK_SYNC = {
     _next_id = 1,
 }
 
+-- Collect registered modifier data for a card to include in outgoing messages.
+-- Returns a table keyed by modifier key, or nil if nothing applied.
+local function collect_modifiers(card)
+    local mods = {}
+    local json_ok, json = pcall(require, "json")
+    for key, reg in pairs(WAR.CARD_MODIFIERS or {}) do
+        local ok, data = pcall(reg.save, card)
+        if ok and data ~= nil then
+            -- Drop the entry if it cannot be JSON-encoded (functions, userdata, etc.).
+            -- Skip the check when json is unavailable (test harness).
+            if not json_ok or pcall(json.encode, data) then
+                mods[key] = data
+            end
+        end
+    end
+    return next(mods) and mods or nil
+end
+
+-- Apply registered modifier loaders to a freshly reconstructed card.
+local function apply_modifiers(card, mods)
+    if not mods then return end
+    for key, data in pairs(mods) do
+        local reg = WAR.CARD_MODIFIERS[key]
+        if reg then
+            local ok, err = pcall(reg.load, card, data)
+            if not ok then
+                WAR.log("[WAR DECK] modifier load error key=" .. key .. ": " .. tostring(err))
+            end
+        end
+    end
+end
+
+-- Serialize one playing card into a JSON-safe table.
+local function encode_card(card)
+    if not (card.base and card.base.value) then return nil end
+    local enh = card.config and card.config.center and card.config.center.key
+    if enh == "c_base" then enh = nil end
+    local ed = nil
+    if card.edition then
+        -- SMODS stores the edition key in .type; vanilla stores {foil=true,...}.
+        if type(card.edition.type) == "string" then
+            ed = card.edition.type
+        else
+            for k, v in pairs(card.edition) do
+                if v == true then ed = k; break end
+            end
+        end
+    end
+    return {
+        rank        = card.base.value,
+        suit        = card.base.suit,
+        enhancement = enh,
+        seal        = card.seal or nil,
+        edition     = ed,
+        modifiers   = collect_modifiers(card),
+    }
+end
+
+-- Reconstruct a playing card object from encoded data (the inverse of encode_card).
+-- Returns the Card or nil on failure.  Does NOT assign _war_id or emplace — caller
+-- handles those so the function stays context-free.
+local function reconstruct_card(data)
+    local suit_abbr = { Hearts = "H", Diamonds = "D", Clubs = "C", Spades = "S" }
+    -- G.P_CARDS keys use single-char rank abbreviations for face cards and 10.
+    local rank_key  = { ["10"]="T", Jack="J", Queen="Q", King="K", Ace="A" }
+    local suit = data.suit or "Hearts"
+    local rank = data.rank or "A"
+    local abbr = suit_abbr[suit] or suit:sub(1, 1):upper()
+    local base_key = abbr .. "_" .. (rank_key[rank] or rank)
+    local base = G.P_CARDS and G.P_CARDS[base_key]
+    if not base then
+        WAR.log("[WAR DECK] reconstruct: unknown base " .. base_key)
+        return nil
+    end
+    local ok, c = pcall(function()
+        local card = Card(
+            G.deck.T.x, G.deck.T.y, G.CARD_W, G.CARD_H,
+            nil, G.P_CENTERS['c_base']
+        )
+        card._war_peer = true  -- suppress broadcasts for the whole construction
+        card:set_base(base, true)
+        if data.enhancement and G.P_CENTERS[data.enhancement] then
+            pcall(function() card:set_ability(G.P_CENTERS[data.enhancement], nil, true) end)
+        end
+        if data.seal    then pcall(function() card:set_seal(data.seal, true, true) end) end
+        if data.edition then pcall(function() card:set_edition({ [data.edition] = true }, true, true) end) end
+        apply_modifiers(card, data.modifiers)
+        card._war_peer = nil
+        return card
+    end)
+    if not ok then
+        WAR.log("[WAR DECK] reconstruct error: " .. tostring(c))
+        return nil
+    end
+    return c
+end
+
 local function sync_on()
     return WAR.PEACE and WAR.PEACE.active()
        and WAR.option_value("peace_sync_deck") ~= false
@@ -88,22 +185,21 @@ function WAR.DECK_SYNC.on_card_added(card)
     WAR.DECK_SYNC._id_map[id] = card
     if not WAR.NET.connected() then return end
 
-    local center = card.config and card.config.center
-    local enh    = center and center.key
-    if enh == "c_base" then enh = nil end   -- no enhancement = plain card
-
+    local data = encode_card(card)
+    if not data then return end
     WAR.NET.send({
         action      = "deckChange",
         change      = "add",
         id          = id,
-        rank        = card.base and card.base.value,
-        suit        = card.base and card.base.suit,
-        enhancement = enh,
-        seal        = card.seal,
-        edition     = card.edition and card.edition.type,
+        rank        = data.rank,
+        suit        = data.suit,
+        enhancement = data.enhancement,
+        seal        = data.seal,
+        edition     = data.edition,
+        modifiers   = data.modifiers,
     })
     WAR.log(string.format("[WAR DECK] +card id=%s rank=%s suit=%s",
-        id, tostring(card.base and card.base.value), tostring(card.base and card.base.suit)))
+        id, tostring(data.rank), tostring(data.suit)))
 end
 
 -- Broadcast a card destruction and clean up our registry.
@@ -173,45 +269,14 @@ function WAR.DECK_SYNC.on_deck_change(m)
         end
 
     elseif change == "add" then
-        -- Reconstruct the card and register it with the peer's ID so future
-        -- changes (destroy, modify) can find it.
-        local suit_abbr = {
-            Hearts = "H", Diamonds = "D", Clubs = "C", Spades = "S"
-        }
-        local suit = m.suit or "Hearts"
-        local rank = m.rank or "A"
-        local abbr = suit_abbr[suit] or suit:sub(1, 1):upper()
-        local base_key = rank .. "_" .. abbr
-        local base = G.P_CARDS and G.P_CARDS[base_key]
-        if not base then
-            WAR.log("[WAR DECK] add: unknown base " .. base_key)
-            return
-        end
-        local ok, new_card = pcall(function()
-            local c = Card(
-                G.deck.T.x, G.deck.T.y, G.CARD_W, G.CARD_H,
-                nil, G.P_CENTERS['c_base']
-            )
-            c:set_base(base, true)
-            if m.enhancement and G.P_CENTERS[m.enhancement] then
-                c.config.center     = G.P_CENTERS[m.enhancement]
-                c.config.center_key = m.enhancement
-            end
-            if m.seal then pcall(function() c:set_seal(m.seal, true, true) end) end
-            if m.edition then
-                pcall(function() c:set_edition({ [m.edition] = true }, true, true) end)
-            end
-            c._war_id      = id
-            c._war_peer    = true   -- only while it is being created
-            G.deck:emplace(c)
-            c._war_peer    = nil    -- later edits on it are ours to broadcast
-            WAR.DECK_SYNC._id_map[id] = c
-            return c
-        end)
-        if ok and new_card then
-            WAR.log("[WAR DECK] peer +card id=" .. id .. " " .. base_key)
-        else
-            WAR.log("[WAR DECK] add error: " .. tostring(new_card))
+        local new_card = reconstruct_card(m)
+        if new_card then
+            new_card._war_id   = id
+            new_card._war_peer = true
+            G.deck:emplace(new_card)
+            new_card._war_peer = nil
+            WAR.DECK_SYNC._id_map[id] = new_card
+            WAR.log("[WAR DECK] peer +card id=" .. id)
         end
     end
 end
@@ -269,12 +334,11 @@ local _orig_set_base = Card.set_base
 function Card:set_base(card, initial)
     _orig_set_base(self, card, initial)
     if self._war_id and not self._war_peer and not initial and self.base then
-        -- The registry key (K_H), which is what G.P_CARDS is indexed by — not
-        -- the display rank/suit, which the receiver could not look up.
+        -- The registry key (H_K = suit-first), which is what G.P_CARDS is indexed by.
         local key = self.config and self.config.card_key
         if not key then
             local abbr = ({ Hearts = "H", Diamonds = "D", Clubs = "C", Spades = "S" })[self.base.suit]
-            key = tostring(self.base.value) .. "_" .. tostring(abbr or self.base.suit)
+            key = tostring(abbr or self.base.suit) .. "_" .. tostring(self.base.value)
         end
         WAR.DECK_SYNC.on_card_changed(self, "base", key)
     end
@@ -289,6 +353,80 @@ function Card:set_edition(edition, silent, immediate)
     if self._war_id and not self._war_peer and new ~= old then
         WAR.DECK_SYNC.on_card_changed(self, "edition", new)
     end
+end
+
+-- ── Snapshot ──────────────────────────────────────────────────────────────
+-- One-shot: serialize the full current deck and send it to the opponent.
+-- Nothing calls this yet — wire it up when needed.
+function WAR.DECK_SYNC.send_snapshot()
+    if not WAR.NET.connected() then return end
+    local cards = {}
+    for _, card in ipairs(G.playing_cards or {}) do
+        local data = encode_card(card)
+        if data then
+            cards[#cards + 1] = data
+        end
+    end
+    WAR.NET.send({ action = "deckSnapshot", cards = cards })
+    WAR.log(string.format("[WAR DECK] sent snapshot %d cards", #cards))
+end
+
+-- Store an incoming deck snapshot from the opponent.
+-- Stored in WAR.GAME.enemy_deck_snapshot for whoever needs it.
+function WAR.DECK_SYNC.on_snapshot(m)
+    WAR.GAME.enemy_deck_snapshot = m.cards or {}
+    WAR.log(string.format("[WAR DECK] got snapshot %d cards",
+        #WAR.GAME.enemy_deck_snapshot))
+end
+
+-- Reconstruct a list of Card objects from encoded snapshot data.
+-- Returns an array of Card objects in the same order as the input.
+-- Cards are not emplaced, registered, or assigned IDs — the caller decides
+-- what to do with them (render, diff, resync, etc.).
+function WAR.DECK_SYNC.apply_snapshot(cards)
+    local built = {}
+    for _, data in ipairs(cards or {}) do
+        local c = reconstruct_card(data)
+        if c then
+            built[#built + 1] = c
+        end
+    end
+    return built
+end
+
+-- ── Hand-level snapshot ────────────────────────────────────────────────────
+-- One-shot: send all hand levels to the opponent.
+-- Only hands whose key exists in G.GAME.hands are included, so a modded
+-- hand that only one client has never travels across the wire.
+function WAR.DECK_SYNC.send_hand_snapshot()
+    if not WAR.NET.connected() then return end
+    local levels = {}
+    if G.GAME and G.GAME.hands then
+        for name, data in pairs(G.GAME.hands) do
+            if data.level then
+                levels[name] = data.level
+            end
+        end
+    end
+    WAR.NET.send({ action = "handSnapshot", levels = levels })
+    WAR.log("[WAR DECK] sent hand snapshot")
+end
+
+-- Store an incoming hand-level snapshot from the opponent.
+-- Only keys that exist locally in G.GAME.hands are kept, so unknown
+-- modded hands on the sender's side are silently discarded.
+function WAR.DECK_SYNC.on_hand_snapshot(m)
+    local levels = m.levels or {}
+    local stored = {}
+    if G.GAME and G.GAME.hands then
+        for name, level in pairs(levels) do
+            if G.GAME.hands[name] and type(level) == "number" then
+                stored[name] = level
+            end
+        end
+    end
+    WAR.GAME.enemy_hand_levels = stored
+    WAR.log("[WAR DECK] got hand snapshot")
 end
 
 WAR.log("[WAR] deck_sync loaded")

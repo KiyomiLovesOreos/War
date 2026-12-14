@@ -49,6 +49,7 @@ WAR.log(string.format("[WAR] v%s loaded", WAR.mod_version()))
 if WAR.AVATAR then WAR.AVATAR.load_choice() end
 
 WAR.load_dir("objects/blinds")
+WAR.load("objects/missing.lua")
 WAR.load_dir("gamemodes")
 WAR.load_dir("rulesets")
 

@@ -1851,6 +1851,18 @@ async def handle_deck_change(lobby, role, msg):
     if enemy_w:
         await send(enemy_w, {**msg, 'action': 'deckChange'})
 
+async def handle_deck_snapshot(lobby, role, msg):
+    """One-shot full-deck snapshot from one client to the other."""
+    enemy_w = get_enemy_writer(lobby, role)
+    if enemy_w:
+        await send(enemy_w, {**msg, 'action': 'deckSnapshot'})
+
+async def handle_hand_snapshot(lobby, role, msg):
+    """One-shot hand-level snapshot from one client to the other."""
+    enemy_w = get_enemy_writer(lobby, role)
+    if enemy_w:
+        await send(enemy_w, {**msg, 'action': 'handSnapshot'})
+
 async def handle_hand_level(lobby, role, msg):
     """Peace mode: relay a hand-level-up (Planet card) to the opponent."""
     enemy_w = get_enemy_writer(lobby, role)
@@ -2031,7 +2043,7 @@ async def dispatch(writer, msg):
                     'failRound', 'setAnte', 'setLocation', 'newRound', 'gameStats',
                     'setLives', 'pauseTimer', 'resumeTimer',
                     'readyShop', 'unreadyShop', 'readySkip', 'unreadySkip',
-                    'deckChange', 'partnerState', 'handLevel'):
+                    'deckChange', 'partnerState', 'handLevel', 'deckSnapshot', 'handSnapshot'):
         info  = clients.get(writer)
         if not info: return
         lobby = lobbies.get(info.get('code'))
@@ -2054,7 +2066,9 @@ async def dispatch(writer, msg):
         elif action == 'unreadyShop':  await handle_unready_shop(lobby, role, msg)
         elif action == 'readySkip':    await handle_ready_skip(lobby, role, msg)
         elif action == 'unreadySkip':  await handle_unready_skip(lobby, role, msg)
-        elif action == 'deckChange':   await handle_deck_change(lobby, role, msg)
+        elif action == 'deckChange':    await handle_deck_change(lobby, role, msg)
+        elif action == 'deckSnapshot':  await handle_deck_snapshot(lobby, role, msg)
+        elif action == 'handSnapshot':  await handle_hand_snapshot(lobby, role, msg)
         elif action == 'partnerState': await handle_partner_state(lobby, role, msg)
         elif action == 'handLevel':    await handle_hand_level(lobby, role, msg)
 
