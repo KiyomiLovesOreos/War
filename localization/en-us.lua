@@ -310,7 +310,7 @@ return {
             war_tab_icons_free        = "Default",
             war_tab_icons_achievement = "Achievements",
             war_tab_icons_special     = "Special",
-            war_tab_general           = "General",
+            war_tab_settings          = "Settings",
             war_tab_gameplay          = "Gameplay",
             war_tab_ruleset           = "Ruleset",
             war_tab_bans              = "Bans",

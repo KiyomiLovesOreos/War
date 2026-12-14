@@ -270,4 +270,73 @@ function WAR.UI.ui_with_scrollbar(ui, maxw)
     }
 end
 
+local text_input_hook = create_text_input
+function create_text_input(args)
+    if args.disabled then
+        args.colour = G.C.GREY
+    end
+    local ret = text_input_hook(args)
+    if args.disabled then
+        ret.nodes[1].config.button = nil
+        ret.nodes[1].config.hover = nil
+        ret.nodes[1].nodes[1].nodes[1].config.func = nil
+        local ui_letters = ret.nodes[1].nodes[1].nodes[1].nodes
+        table.remove(ui_letters, #ui_letters)
+        table.remove(ui_letters, #ui_letters)
+    end
+    return ret
+end
+
+-- NOTE TO SELF - input_args must have distinct ids if you display multiple number inputs simultaneously
+function WAR.UI.number_input(input_args, label_args)
+    input_args.war_number_input = true
+    local input = {
+        n = G.UIT.R,
+        config = { align = "cm" },
+        nodes = {
+            create_text_input(input_args)
+        }
+    }
+    if label_args then
+        input = {
+            n = G.UIT.R,
+            config = { align = "cm" },
+            nodes = {
+                {
+                    n = G.UIT.C,
+                    config = { align = "cm" },
+                    nodes = {
+                        {
+                            n = G.UIT.R,
+                            config = { padding = 0.2, align = "cm" },
+                            nodes = {
+                                {
+                                    n = G.UIT.T,
+                                    config = {
+                                        text = label_args.label,
+                                        scale = label_args.scale,
+                                        colour = label_args.colour,
+                                    }
+                                }
+                            }
+                        },
+                        input
+                    }
+                }
+            }
+        }
+    end
+    return input
+end
+
+function WAR.UI.set_letters(str, letters)
+    for i = 1, #letters do
+        if i <= string.len(str) then
+            letters[i] = string.sub(str, i, i)
+        else
+            letters[i] = ""
+        end
+    end
+end
+
 WAR.log("[WAR] ui/utils loaded")

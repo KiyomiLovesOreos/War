@@ -620,34 +620,62 @@ local function war_toggle_row(label, ref_value, cfg)
     }}
 end
 
-local function war_opts_general_content()
+local function war_opts_settings_content()
     local cfg  = WAR.LOBBY.config
 
     -- Lives / HP control: cycle for vanilla, cycle for Attrition.
     local lives_ctrl
     if cfg.gamemode == "attrition" then
-        local hp_opts = { "50","100","150","200","250","300","350","400","450","500" }
         local cur_hp  = tonumber(cfg.lives) or 100
-        local hp_idx  = 2   -- default: 100
-        for i, v in ipairs(hp_opts) do
-            if tonumber(v) == cur_hp then hp_idx = i end
-        end
-        lives_ctrl = create_option_cycle({
-            options        = WAR.LOBBY.is_host and hp_opts or { tostring(cur_hp) },
-            opt_callback   = WAR.LOBBY.is_host and "war_set_hp" or nil,
-            current_option = WAR.LOBBY.is_host and hp_idx or 1,
-            minw=4, scale=0.45, label=localize('war_opt_starting_hp'),
+        WAR.LOBBY.config._hp_val = tostring(cur_hp)
+        -- lives_ctrl = create_option_cycle({
+        --     options        = WAR.LOBBY.is_host and hp_opts or { tostring(cur_hp) },
+        --     opt_callback   = WAR.LOBBY.is_host and "war_set_hp" or nil,
+        --     current_option = WAR.LOBBY.is_host and hp_idx or 1,
+        --     minw=4, scale=0.45, label=localize('war_opt_starting_hp'),
+        -- })
+        lives_ctrl = WAR.UI.number_input({
+            ref_table = WAR.LOBBY.config,
+            ref_value = "_hp_val",
+            war_number_input = true,
+            min = 1,
+            max = 1000,
+            minw = 4,
+            disabled = not WAR.LOBBY.is_host,
+            callback = function ()
+                G.FUNCS.war_set_hp({to_val = WAR.LOBBY.config._hp_val})
+            end,
+            id = "hp_input",
+        }, {
+            label = localize('war_opt_starting_hp'),
+            scale = 0.3,
+            colour = G.C.UI.TEXT_LIGHT
         })
     else
-        local opts = {}
-        for i = 2, 32 do opts[#opts+1] = tostring(i) end
         local cur = tonumber(cfg.lives) or 4
-        local idx = math.max(1, math.min(#opts, cur - 1))
-        lives_ctrl = create_option_cycle({
-            options        = WAR.LOBBY.is_host and opts or {tostring(cfg.lives or 4)},
-            opt_callback   = WAR.LOBBY.is_host and "war_set_lives" or nil,
-            current_option = WAR.LOBBY.is_host and idx or 1,
-            minw=4, scale=0.45, label=localize('war_opt_lives'),
+        WAR.LOBBY.config._lives_val = tostring(cur)
+        -- lives_ctrl = create_option_cycle({
+        --     options        = WAR.LOBBY.is_host and opts or {tostring(cfg.lives or 4)},
+        --     opt_callback   = WAR.LOBBY.is_host and "war_set_lives" or nil,
+        --     current_option = WAR.LOBBY.is_host and idx or 1,
+        --     minw=4, scale=0.45, label=localize('war_opt_lives'),
+        -- })
+        lives_ctrl = WAR.UI.number_input({
+            ref_table = WAR.LOBBY.config,
+            ref_value = "_lives_val",
+            war_number_input = true,
+            min = 1,
+            max = 100,
+            minw = 4,
+            disabled = not WAR.LOBBY.is_host,
+            callback = function ()
+                G.FUNCS.war_set_lives({to_val = WAR.LOBBY.config._lives_val})
+            end,
+            id = "lives_input",
+        }, {
+            label = localize('war_opt_lives'),
+            scale = 0.3,
+            colour = G.C.UI.TEXT_LIGHT
         })
     end
 
@@ -672,12 +700,30 @@ local function war_opts_general_content()
     local ante_opts = {}
     for i = 1, 8 do ante_opts[#ante_opts+1] = tostring(i) end
     local pvp_ante     = tonumber(cfg.pvp_start_ante) or 3
+    WAR.LOBBY.config._pvp_ante_val = tostring(pvp_ante)
     local pvp_ante_idx = math.max(1, math.min(#ante_opts, pvp_ante))
-    local pvp_ante_ctrl = create_option_cycle({
-        options        = WAR.LOBBY.is_host and ante_opts or { tostring(pvp_ante) },
-        opt_callback   = WAR.LOBBY.is_host and "war_set_pvp_ante" or nil,
-        current_option = WAR.LOBBY.is_host and pvp_ante_idx or 1,
-        minw=4, scale=0.45, label=localize('war_opt_pvp_ante'),
+    -- local pvp_ante_ctrl = create_option_cycle({
+    --     options        = WAR.LOBBY.is_host and ante_opts or { tostring(pvp_ante) },
+    --     opt_callback   = WAR.LOBBY.is_host and "war_set_pvp_ante" or nil,
+    --     current_option = WAR.LOBBY.is_host and pvp_ante_idx or 1,
+    --     minw=4, scale=0.45, label=localize('war_opt_pvp_ante'),
+    -- })
+    local pvp_ante_ctrl = WAR.UI.number_input({
+        ref_table = WAR.LOBBY.config,
+        ref_value = "_pvp_ante_val",
+        war_number_input = true,
+        min = 1,
+        max = 8,
+        minw = 4,
+        disabled = not WAR.LOBBY.is_host,
+        callback = function ()
+            G.FUNCS.war_set_pvp_ante({to_val = WAR.LOBBY.config._pvp_ante_val})
+        end,
+        id = "pvp_ante_input",
+    }, {
+        label = localize('war_opt_pvp_ante'),
+        scale = 0.3,
+        colour = G.C.UI.TEXT_LIGHT
     })
 
     return { n=G.UIT.ROOT, config={
@@ -796,7 +842,7 @@ end
 local function war_opts_tab_list()
     local cfg = WAR.LOBBY.config
     local tabs = {
-        { key = "general",  label = localize('war_tab_general'),  make = war_opts_general_content  },
+        { key = "settings",  label = localize('war_tab_settings'),  make = war_opts_settings_content  },
         { key = "gameplay", label = localize('war_tab_gameplay'), make = war_opts_gameplay_content },
     }
     if #WAR.layer_options(cfg.gamemode, cfg.ruleset) > 0 then
@@ -834,7 +880,7 @@ function G.UIDEF.war_options_popup(back_func)
     end
 
     local tabs   = war_opts_tab_list()
-    local chosen = WAR.LOBBY.opts_tab or "general"
+    local chosen = WAR.LOBBY.opts_tab or "settings"
     local entries, found = {}, false
     for _, t in ipairs(tabs) do
         if t.key == chosen then found = true end
@@ -845,9 +891,9 @@ function G.UIDEF.war_options_popup(back_func)
         }
     end
     -- The pair lost the tab the popup was on (a ruleset change, a stale tab
-    -- from the previous lobby): land on General instead of on no tab at all.
+    -- from the previous lobby): land on settings instead of on no tab at all.
     if not found then
-        chosen = "general"
+        chosen = "settings"
         for i, t in ipairs(tabs) do entries[i].chosen = (t.key == chosen) end
     end
     WAR.LOBBY.opts_tab = chosen
@@ -862,9 +908,9 @@ function G.UIDEF.war_options_popup(back_func)
 end
 
 function G.FUNCS.war_lobby_options(e)
-    -- Fresh opens land on General; the page buttons reopen straight onto
+    -- Fresh opens land on settings; the page buttons reopen straight onto
     -- Gameplay by setting opts_tab themselves.
-    WAR.LOBBY.opts_tab = "general"
+    WAR.LOBBY.opts_tab = "settings"
     WAR.UI.open_instant(G.UIDEF.war_options_popup())
 end
 
