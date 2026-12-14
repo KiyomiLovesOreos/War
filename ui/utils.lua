@@ -298,6 +298,14 @@ function WAR.UI.number_input(input_args, label_args)
         }
     }
     if label_args then
+        local range_desc = nil
+        if input_args.max and input_args.min then
+            range_desc = "(" .. input_args.min .. "-" .. input_args.max .. ")"
+        elseif input_args.max then
+            range_desc = "(<" .. input_args.max .. ")"
+        elseif input_args.min then
+            range_desc = "(>" .. input_args.min .. ")"
+        end
         input = {
             n = G.UIT.R,
             config = { align = "cm" },
@@ -317,7 +325,15 @@ function WAR.UI.number_input(input_args, label_args)
                                         scale = label_args.scale,
                                         colour = label_args.colour,
                                     }
-                                }
+                                },
+                                range_desc and {
+                                    n = G.UIT.T,
+                                    config = {
+                                        text = range_desc,
+                                        scale = label_args.scale * 0.9,
+                                        colour = G.C.UI.TEXT_INACTIVE,
+                                    }
+                                } or nil,
                             }
                         },
                         input

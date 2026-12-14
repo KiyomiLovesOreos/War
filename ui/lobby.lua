@@ -697,11 +697,8 @@ local function war_opts_settings_content()
         minw=4, scale=0.45, label=localize('war_opt_timer'),
     })
 
-    local ante_opts = {}
-    for i = 1, 8 do ante_opts[#ante_opts+1] = tostring(i) end
     local pvp_ante     = tonumber(cfg.pvp_start_ante) or 3
     WAR.LOBBY.config._pvp_ante_val = tostring(pvp_ante)
-    local pvp_ante_idx = math.max(1, math.min(#ante_opts, pvp_ante))
     -- local pvp_ante_ctrl = create_option_cycle({
     --     options        = WAR.LOBBY.is_host and ante_opts or { tostring(pvp_ante) },
     --     opt_callback   = WAR.LOBBY.is_host and "war_set_pvp_ante" or nil,
