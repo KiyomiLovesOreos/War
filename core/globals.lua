@@ -306,7 +306,9 @@ WAR.GAME = {
     enemy_masked        = false, -- relay withheld the rival's score (noScore)
     enemy_hands     = 0,
     enemy_hands_masked = false, -- hand count hidden until the first enemyInfo
-    enemy_stats     = nil,      -- { jokers, consumables, deck } from enemyStats
+    enemy_stats          = nil,      -- { jokers, consumables, deck } from enemyStats
+    enemy_deck_snapshot  = nil,      -- [{ rank, suit, enhancement, seal, edition }, ...] from deckSnapshot
+    enemy_hand_levels    = nil,      -- { [hand_name] = level, ... } from handSnapshot
     enemy_skips     = 0,
     enemy_lives     = 0,
     enemy_location  = "",
@@ -752,6 +754,22 @@ function WAR.SCORE.format(n)
     if number_format then return number_format(n) end
     if n >= 1e9 then return string.format("%.3e", n) end
     return tostring(math.floor(n))
+end
+
+-- External mod API: register a custom card modifier for deck sync.
+-- save(card) → JSON-safe table or nil to skip this card.
+-- load(card, data) → applies the stored data back to a reconstructed card.
+-- Last registration for a given key wins; call in any mod that loads after War.
+WAR.CARD_MODIFIERS = {}
+
+function WAR.register_modifier(key, save, load)
+    if type(key) ~= "string" or type(save) ~= "function" or type(load) ~= "function" then
+        WAR.log("[WAR] register_modifier: bad args for key " .. tostring(key))
+        return false
+    end
+    WAR.CARD_MODIFIERS[key] = { save = save, load = load }
+    WAR.log("[WAR] register_modifier: registered " .. key)
+    return true
 end
 
 WAR.log("[WAR] globals loaded")
