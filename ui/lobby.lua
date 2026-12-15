@@ -637,10 +637,8 @@ local function war_opts_settings_content()
         lives_ctrl = WAR.UI.number_input({
             ref_table = WAR.LOBBY.config,
             ref_value = "_hp_val",
-            war_number_input = true,
             min = 1,
             max = 1000,
-            minw = 4,
             disabled = not WAR.LOBBY.is_host,
             callback = function ()
                 G.FUNCS.war_set_hp({to_val = WAR.LOBBY.config._hp_val})
@@ -663,10 +661,8 @@ local function war_opts_settings_content()
         lives_ctrl = WAR.UI.number_input({
             ref_table = WAR.LOBBY.config,
             ref_value = "_lives_val",
-            war_number_input = true,
             min = 1,
             max = 100,
-            minw = 4,
             disabled = not WAR.LOBBY.is_host,
             callback = function ()
                 G.FUNCS.war_set_lives({to_val = WAR.LOBBY.config._lives_val})
@@ -708,10 +704,8 @@ local function war_opts_settings_content()
     local pvp_ante_ctrl = WAR.UI.number_input({
         ref_table = WAR.LOBBY.config,
         ref_value = "_pvp_ante_val",
-        war_number_input = true,
         min = 1,
         max = 8,
-        minw = 4,
         disabled = not WAR.LOBBY.is_host,
         callback = function ()
             G.FUNCS.war_set_pvp_ante({to_val = WAR.LOBBY.config._pvp_ante_val})

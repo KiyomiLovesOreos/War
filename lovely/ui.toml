@@ -88,7 +88,15 @@ target       = "functions/button_callbacks.lua"
 pattern      = "local text = hook_config.text"
 position     = "before"
 match_indent = true
-payload      = "if hook_config.war_number_input then corpus = '1234567890' end"
+payload      = """if hook_config.enable_zero_input then
+    corpus = corpus .. "0"
+end
+if hook_config.war_number_input then
+    corpus = '1234567890'
+    if hook_config.allow_decimal then
+        corpus = corpus .. "."
+    end
+end"""
 times        = 1
 
 # Only because localthunk is dumb
@@ -98,7 +106,7 @@ target       = "functions/button_callbacks.lua"
 pattern      = "if args.key == '0' then args.key = 'o' end"
 position     = "at"
 match_indent = true
-payload      = "if args.key == '0' and not G.CONTROLLER.text_input_hook.config.ref_table.war_number_input then args.key = 'o' end"
+payload      = "if args.key == '0' and (not G.CONTROLLER.text_input_hook.config.ref_table.war_number_input) and (not G.CONTROLLER.text_input_hook.config.ref_table.enable_zero_input) then args.key = 'o' end"
 times        = 1
 
 # min and max handling
@@ -111,7 +119,7 @@ match_indent = true
 payload      = """if hook_config.war_number_input then
     local max = hook_config.max
     local min = hook_config.min
-    local val = tonumber(text.ref_table[text.ref_value])
+    local val = args.new_val or tonumber(text.ref_table[text.ref_value])
     if not val then
         val = 0
     end
@@ -124,4 +132,14 @@ payload      = """if hook_config.war_number_input then
     WAR.UI.set_letters(tostring(val), text.letters)
     TRANSPOSE_TEXT_INPUT(0)
 end
+"""
+
+# min and max handling
+[[patches]]
+[patches.pattern]
+target       = "functions/UI_definitions.lua"
+pattern      = "ui_letters[i] = {n=G.UIT.T, config={ref_table = text.letters, ref_value = i, scale = args.text_scale, colour = G.C.UI.TEXT_LIGHT, id = args.id..'_letter_'..i}}"
+position     = "after"
+match_indent = true
+payload      = """ui_letters[i].config.font = SMODS.Fonts["war_m6x11"]
 """

@@ -74,6 +74,7 @@ function G.UIDEF.war_join_screen()
             { n=G.UIT.R, config={ align="cm", padding=0.1 }, nodes={
                 create_text_input({ id="war_join_code", w=5, h=0.9,
                     prompt_text=localize('war_lobby_code_prompt'), max_length=5, all_caps=true,
+                    enable_zero_input = true,
                     ref_table=WAR.UI._join_code, ref_value="code" }),
             }},
             UIBox_button({ label={localize('war_paste_code')}, button="war_paste_code",

@@ -287,14 +287,124 @@ function create_text_input(args)
     return ret
 end
 
+function G.FUNCS.war_increment_num_input(e)
+    local args = e.config.ref_table
+    local curr_val = tonumber(args.ref_table[args.ref_value])
+    curr_val = (curr_val or 0) + 1
+    args.ref_table[args.ref_value] = tostring(curr_val)
+    if args.callback then
+        args.callback()
+    end
+    print(args.ref_table[args.ref_value])
+    local target_id = args.id or "text_input"
+    G.CONTROLLER.text_input_hook = e.UIBox:get_UIE_by_ID(target_id).children[1].children[1]
+    G.CONTROLLER.text_input_id = target_id
+    G.FUNCS.text_input_key({ key = "return", new_val = curr_val })
+    print(args.ref_table[args.ref_value])
+end
+
+function G.FUNCS.war_decrement_num_input(e)
+    local args = e.config.ref_table
+    local curr_val = tonumber(args.ref_table[args.ref_value])
+    curr_val = (curr_val or 0) - 1
+    args.ref_table[args.ref_value] = tostring(curr_val)
+    if args.callback then
+        args.callback()
+    end
+    local target_id = args.id or "text_input"
+    G.CONTROLLER.text_input_hook = e.UIBox:get_UIE_by_ID(target_id).children[1].children[1]
+    G.CONTROLLER.text_input_id = target_id
+    G.FUNCS.text_input_key({ key = "return", new_val = curr_val })
+end
+
+function G.FUNCS.war_can_increment(e)
+    local args = e.config.ref_table
+    local curr_val = tonumber(args.ref_table[args.ref_value])
+    if args.disabled then
+        e.config.colour = G.C.GREY
+        e.config.button = nil
+    end
+    if e.config.increment then
+        if not args.max or (args.max and curr_val + 1 <= args.max) then
+            e.config.colour = args.colour
+            e.config.button = "war_increment_num_input"
+        else
+            e.config.colour = G.C.GREY
+            e.config.button = nil
+        end
+    else
+        if not args.min or (args.min and curr_val - 1 >= args.min) then
+            e.config.colour = args.colour
+            e.config.button = "war_decrement_num_input"
+        else
+            e.config.colour = G.C.GREY
+            e.config.button = nil
+        end
+    end
+    
+end
+
 -- NOTE TO SELF - input_args must have distinct ids if you display multiple number inputs simultaneously
 function WAR.UI.number_input(input_args, label_args)
+    input_args.w = input_args.w or 2.5
+    input_args.h = input_args.h or 0.7
+    if input_args.disabled then
+        input_args.colour = G.C.GREY
+    end
     input_args.war_number_input = true
+    local arrow_up = SMODS.create_sprite(0, 0, input_args.h * 0.3, input_args.h * 0.3, "dropdown_arrow", { x = 0, y = 0 })
+    arrow_up.T.r = math.pi
+    local arrow_down = SMODS.create_sprite(0, 0, input_args.h * 0.3, input_args.h * 0.3, "dropdown_arrow", { x = 0, y = 0 })
     local input = {
         n = G.UIT.R,
-        config = { align = "cm" },
+        config = { align = "cm", padding = 0.1 },
         nodes = {
-            create_text_input(input_args)
+            {
+                n = G.UIT.C,
+                config = {
+                    minh = input_args.h,
+                    minw = input_args.h,
+                    align = "cm",
+                    padding = 0.1,
+                    colour = input_args.colour or G.C.BLUE,
+                    hover = true,
+                    shadow = true,
+                    ref_table = input_args,
+                    func = "war_can_increment",
+                    button = "war_decrement_num_input",
+                    r = 0.1,
+                },
+                nodes = {
+                    {
+                        n = G.UIT.O,
+                        config = { object = arrow_down }
+                    },
+                }
+            },
+            create_text_input(input_args),
+            {
+                n = G.UIT.C,
+                config = {
+                    minh = input_args.h,
+                    minw = input_args.h,
+                    align = "cm",
+                    padding = 0.1,
+                    colour = input_args.colour or G.C.BLUE,
+                    hover = true,
+                    shadow = true,
+                    increment = true,
+                    ref_table = input_args,
+                    func = "war_can_increment",
+                    button = "war_increment_num_input",
+                    r = 0.1,
+                },
+                nodes = {
+                    {
+                        n = G.UIT.O,
+                        config = { object = arrow_up }
+                    },
+                }
+            },
         }
     }
     if label_args then
