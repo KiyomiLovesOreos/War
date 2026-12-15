@@ -141,5 +141,7 @@ target       = "functions/UI_definitions.lua"
 pattern      = "ui_letters[i] = {n=G.UIT.T, config={ref_table = text.letters, ref_value = i, scale = args.text_scale, colour = G.C.UI.TEXT_LIGHT, id = args.id..'_letter_'..i}}"
 position     = "after"
 match_indent = true
-payload      = """ui_letters[i].config.font = SMODS.Fonts["war_m6x11"]
+payload      = """if args.war_number_input or args.enable_zero_input then
+    ui_letters[i].config.font = SMODS.Fonts["war_m6x11"]
+end
 """

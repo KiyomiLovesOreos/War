@@ -318,6 +318,7 @@ return {
             war_opt_starting_hp       = "Starting HP",
             war_btn_reset_hp          = "Reset",
             war_opt_timer             = "Timer",
+            war_disable_timer         = "Disable Timer",
             war_opt_boss_effects      = "PvP Boss Effects",
             war_opt_pvp_ante          = "PvP Start Ante",
             war_opt_death_round       = "Death on Round Loss",

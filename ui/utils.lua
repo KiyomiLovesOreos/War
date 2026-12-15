@@ -295,12 +295,10 @@ function G.FUNCS.war_increment_num_input(e)
     if args.callback then
         args.callback()
     end
-    print(args.ref_table[args.ref_value])
     local target_id = args.id or "text_input"
     G.CONTROLLER.text_input_hook = e.UIBox:get_UIE_by_ID(target_id).children[1].children[1]
     G.CONTROLLER.text_input_id = target_id
     G.FUNCS.text_input_key({ key = "return", new_val = curr_val })
-    print(args.ref_table[args.ref_value])
 end
 
 function G.FUNCS.war_decrement_num_input(e)
@@ -352,9 +350,6 @@ function WAR.UI.number_input(input_args, label_args)
         input_args.colour = G.C.GREY
     end
     input_args.war_number_input = true
-    local arrow_up = SMODS.create_sprite(0, 0, input_args.h * 0.3, input_args.h * 0.3, "dropdown_arrow", { x = 0, y = 0 })
-    arrow_up.T.r = math.pi
-    local arrow_down = SMODS.create_sprite(0, 0, input_args.h * 0.3, input_args.h * 0.3, "dropdown_arrow", { x = 0, y = 0 })
     local input = {
         n = G.UIT.R,
         config = { align = "cm", padding = 0.1 },
@@ -362,8 +357,8 @@ function WAR.UI.number_input(input_args, label_args)
             {
                 n = G.UIT.C,
                 config = {
-                    minh = input_args.h,
-                    minw = input_args.h,
+                    minh = input_args.h - 0.1,
+                    minw = input_args.h - 0.1,
                     align = "cm",
                     padding = 0.1,
                     colour = input_args.colour or G.C.BLUE,
@@ -376,8 +371,8 @@ function WAR.UI.number_input(input_args, label_args)
                 },
                 nodes = {
                     {
-                        n = G.UIT.O,
-                        config = { object = arrow_down }
+                        n = G.UIT.T,
+                        config = { text = "-1", colour = G.C.WHITE, scale = input_args.text_scale or 0.4 }
                     },
                 }
             },
@@ -385,8 +380,8 @@ function WAR.UI.number_input(input_args, label_args)
             {
                 n = G.UIT.C,
                 config = {
-                    minh = input_args.h,
-                    minw = input_args.h,
+                    minh = input_args.h - 0.1,
+                    minw = input_args.h - 0.1,
                     align = "cm",
                     padding = 0.1,
                     colour = input_args.colour or G.C.BLUE,
@@ -400,8 +395,8 @@ function WAR.UI.number_input(input_args, label_args)
                 },
                 nodes = {
                     {
-                        n = G.UIT.O,
-                        config = { object = arrow_up }
+                        n = G.UIT.T,
+                        config = { text = "+1", colour = G.C.WHITE, scale = input_args.text_scale or 0.4 }
                     },
                 }
             },

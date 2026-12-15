@@ -573,14 +573,14 @@ end
 -- Toggle for host: interactive. For guest: arrows/button disabled, same visual.
 -- `cfg` is the table the value lives on: the lobby's shared config, or the
 -- practice store when these are a solo player's own settings.
-local function war_toggle(label, ref_value, cfg)
+local function war_toggle(label, ref_value, cfg, custom_callback)
     cfg = cfg or WAR.LOBBY.config
     if cfg[ref_value] == nil then cfg[ref_value] = false end
     local t = create_toggle({
         label     = label,
         ref_table = cfg,
         ref_value = ref_value,
-        callback  = function()
+        callback  = custom_callback or function()
             if cfg == WAR.LOBBY.config then
                 WAR.NET.send({ action="config", [ref_value]=cfg[ref_value] })
                 -- Ruleset options also travel as one table, so a value the relay
@@ -680,18 +680,60 @@ local function war_opts_settings_content()
         and { "30", "45", "60", "90", "120" }
         or  { localize('war_timer_off'), "30", "60", "90", "120" }
     local timer_secs  = tonumber(cfg.timer_seconds) or 0
+    WAR.LOBBY.config._timer = tostring(timer_secs)
+    WAR.LOBBY.config._timer_disabled = false
     local timer_idx   = is_otc and 3 or 1   -- OTC default: 60 (index 3 of its list)
     for i, v in ipairs(timer_opts) do
         if tonumber(v) == timer_secs then timer_idx = i end
     end
     local guest_timer_label = is_otc and tostring(timer_secs > 0 and timer_secs or 60)
                                       or (timer_secs > 0 and tostring(timer_secs) or localize('war_timer_off'))
-    local timer_ctrl = create_option_cycle({
-        options        = WAR.LOBBY.is_host and timer_opts or { guest_timer_label },
-        opt_callback   = WAR.LOBBY.is_host and "war_set_timer" or nil,
-        current_option = WAR.LOBBY.is_host and timer_idx or 1,
-        minw=4, scale=0.45, label=localize('war_opt_timer'),
-    })
+    -- local timer_ctrl = create_option_cycle({
+    --     options        = WAR.LOBBY.is_host and timer_opts or { guest_timer_label },
+    --     opt_callback   = WAR.LOBBY.is_host and "war_set_timer" or nil,
+    --     current_option = WAR.LOBBY.is_host and timer_idx or 1,
+    --     minw=4, scale=0.45, label=localize('war_opt_timer'),
+    -- })
+    local timer_ctrl = {
+        n = G.UIT.R,
+        config = { align = "cm" },
+        nodes = {
+            {
+                n = G.UIT.C,
+                config = { align = "cm" },
+                nodes = {
+                    WAR.UI.number_input({
+                        ref_table = WAR.LOBBY.config,
+                        ref_value = "_timer",
+                        min = 30,
+                        max = 240,
+                        disabled = not WAR.LOBBY.is_host,
+                        callback = function ()
+                            G.FUNCS.war_set_timer({ to_val = WAR.LOBBY.config._timer, timer_disabled = WAR.LOBBY.config._timer_disabled })
+                        end,
+                        id = "timer_input",
+                    }, {
+                        label = localize('war_opt_timer'),
+                        scale = 0.3,
+                        colour = G.C.UI.TEXT_LIGHT
+                    })
+                }
+            },
+            {
+                n = G.UIT.C,
+                config = { minw = 0.2, minh = 0.1 },
+            },
+            {
+                n = G.UIT.C,
+                config = { align = "cm" },
+                nodes = {
+                    war_toggle(localize("war_disable_timer"), "_timer_disabled", WAR.LOBBY.config, function()
+                        G.FUNCS.war_set_timer({ to_val = WAR.LOBBY.config._timer, timer_disabled = WAR.LOBBY.config._timer_disabled })
+                    end)
+                }
+            }
+        }
+    }
 
     local pvp_ante     = tonumber(cfg.pvp_start_ante) or 3
     WAR.LOBBY.config._pvp_ante_val = tostring(pvp_ante)
@@ -717,12 +759,37 @@ local function war_opts_settings_content()
         colour = G.C.UI.TEXT_LIGHT
     })
 
+    local top_row = {
+        n = G.UIT.R,
+        config = { align = "cm" },
+        nodes = {
+            {
+                n = G.UIT.C,
+                config = { align = "cm" },
+                nodes = {
+                    lives_ctrl
+                }
+            },
+            {
+                n = G.UIT.C,
+                config = { minw = 0.2, minh = 0.1 },
+            },
+            {
+                n = G.UIT.C,
+                config = { align = "cm" },
+                nodes = {
+                    pvp_ante_ctrl
+                }
+            }
+        }
+    }
+
     return { n=G.UIT.ROOT, config={
         emboss=0.05, minh=4, r=0.1, minw=10,
         align="tm", padding=0.2, colour=G.C.BLACK,
     }, nodes= cfg.gamemode == "peace"
         and {}   -- peace has no lives/ante/timer; its options are in the Ruleset tab
-        or  { lives_ctrl, pvp_ante_ctrl, timer_ctrl }
+        or  { top_row, timer_ctrl }
     }
 end
 
@@ -966,7 +1033,8 @@ end
 function G.FUNCS.war_set_timer(args)
     if not WAR.LOBBY.is_host then return end
     local v = args.to_val
-    WAR.LOBBY.config.timer_seconds = (v == localize('war_timer_off')) and 0 or tonumber(v) or 0
+    local timer_off = args.timer_disabled
+    WAR.LOBBY.config.timer_seconds = timer_off and 0 or tonumber(v) or 0
     WAR.NET.send({ action="config", timer_seconds=WAR.LOBBY.config.timer_seconds })
     if WAR.UI.create_lobby_panels then WAR.UI.create_lobby_panels() end
 end
