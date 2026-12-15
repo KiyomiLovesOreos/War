@@ -549,7 +549,20 @@ async def handle_register(writer, msg):
         db.commit()
         await send(writer, {'action': 'registered', 'username': username})
     except sqlite3.IntegrityError:
-        await send(writer, {'action': 'auth_error', 'reason': 'username_taken'})
+        # Allow re-registration only when an admin cleared the credentials.
+        row = db.execute(
+            "SELECT id, salt, verifier FROM users WHERE username=? COLLATE NOCASE",
+            (username,)
+        ).fetchone()
+        if row and not row['salt'] and not row['verifier']:
+            db.execute(
+                "UPDATE users SET salt=?, verifier=? WHERE id=?",
+                (salt, verifier, row['id'])
+            )
+            db.commit()
+            await send(writer, {'action': 'registered', 'username': username})
+        else:
+            await send(writer, {'action': 'auth_error', 'reason': 'username_taken'})
 
 async def handle_get_salt(writer, msg):
     username = (msg.get('username') or '').strip()
