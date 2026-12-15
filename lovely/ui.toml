@@ -134,7 +134,7 @@ payload      = """if hook_config.war_number_input then
 end
 """
 
-# min and max handling
+# font for text input
 [[patches]]
 [patches.pattern]
 target       = "functions/UI_definitions.lua"

@@ -14,7 +14,7 @@ WAR.DECK_SYNC = {
 
 -- Collect registered modifier data for a card to include in outgoing messages.
 -- Returns a table keyed by modifier key, or nil if nothing applied.
-local function collect_modifiers(card)
+function WAR.collect_modifiers(card)
     local mods = {}
     local json_ok, json = pcall(require, "json")
     for key, reg in pairs(WAR.CARD_MODIFIERS or {}) do
@@ -31,7 +31,7 @@ local function collect_modifiers(card)
 end
 
 -- Apply registered modifier loaders to a freshly reconstructed card.
-local function apply_modifiers(card, mods)
+function WAR.apply_modifiers(card, mods)
     if not mods then return end
     for key, data in pairs(mods) do
         local reg = WAR.CARD_MODIFIERS[key]
@@ -45,7 +45,7 @@ local function apply_modifiers(card, mods)
 end
 
 -- Serialize one playing card into a JSON-safe table.
-local function encode_card(card)
+function WAR.DECK_SYNC.encode_playing_card(card)
     if not (card.base and card.base.value) then return nil end
     local enh = card.config and card.config.center and card.config.center.key
     if enh == "c_base" then enh = nil end
@@ -66,14 +66,14 @@ local function encode_card(card)
         enhancement = enh,
         seal        = card.seal or nil,
         edition     = ed,
-        modifiers   = collect_modifiers(card),
+        modifiers   = WAR.collect_modifiers(card),
     }
 end
 
--- Reconstruct a playing card object from encoded data (the inverse of encode_card).
+-- Reconstruct a playing card object from encoded data (the inverse of encode_playing_card).
 -- Returns the Card or nil on failure.  Does NOT assign _war_id or emplace — caller
 -- handles those so the function stays context-free.
-local function reconstruct_card(data)
+function WAR.DECK_SYNC.reconstruct_playing_card(data)
     local suit_abbr = { Hearts = "H", Diamonds = "D", Clubs = "C", Spades = "S" }
     -- G.P_CARDS keys use single-char rank abbreviations for face cards and 10.
     local rank_key  = { ["10"]="T", Jack="J", Queen="Q", King="K", Ace="A" }
@@ -98,7 +98,7 @@ local function reconstruct_card(data)
         end
         if data.seal    then pcall(function() card:set_seal(data.seal, true, true) end) end
         if data.edition then pcall(function() card:set_edition({ [data.edition] = true }, true, true) end) end
-        apply_modifiers(card, data.modifiers)
+        WAR.apply_modifiers(card, data.modifiers)
         card._war_peer = nil
         return card
     end)
@@ -185,7 +185,7 @@ function WAR.DECK_SYNC.on_card_added(card)
     WAR.DECK_SYNC._id_map[id] = card
     if not WAR.NET.connected() then return end
 
-    local data = encode_card(card)
+    local data = WAR.DECK_SYNC.encode_playing_card(card)
     if not data then return end
     WAR.NET.send({
         action      = "deckChange",
@@ -269,7 +269,7 @@ function WAR.DECK_SYNC.on_deck_change(m)
         end
 
     elseif change == "add" then
-        local new_card = reconstruct_card(m)
+        local new_card = WAR.DECK_SYNC.reconstruct_playing_card(m)
         if new_card then
             new_card._war_id   = id
             new_card._war_peer = true
@@ -362,7 +362,7 @@ function WAR.DECK_SYNC.send_snapshot()
     if not WAR.NET.connected() then return end
     local cards = {}
     for _, card in ipairs(G.playing_cards or {}) do
-        local data = encode_card(card)
+        local data = WAR.DECK_SYNC.encode_playing_card(card)
         if data then
             cards[#cards + 1] = data
         end
@@ -386,7 +386,7 @@ end
 function WAR.DECK_SYNC.apply_snapshot(cards)
     local built = {}
     for _, data in ipairs(cards or {}) do
-        local c = reconstruct_card(data)
+        local c = WAR.DECK_SYNC.reconstruct_playing_card(data)
         if c then
             built[#built + 1] = c
         end

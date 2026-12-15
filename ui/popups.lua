@@ -422,10 +422,67 @@ local function _board_panel(name, ante, lives, score, is_record, board)
     end
 
     return {
-        n=G.UIT.C,
-        config={ align="tm", minw=5.5, r=0.1, padding=0.1, colour=G.C.BLACK, emboss=0.05 },
-        nodes=rows,
+        n=G.UIT.R,
+        config={ align="cm", minw=5.5, r=0.1, padding=0.1, colour=G.C.BLACK, emboss=0.05 },
+        nodes={
+            {
+                n = G.UIT.C,
+                config = { padding = 0.1, align = "cm" },
+                nodes = rows
+            },
+            {
+                n = G.UIT.C,
+                config = { padding = 0.1, align = "cm" },
+                nodes = {
+                    {
+                        n = G.UIT.R,
+                        config = {
+                            ref_table = board.deck,
+                            align = "cm",
+                            colour = G.C.FILTER,
+                            padding = 0.05,
+                            r = 0.1,
+                            hover = true,
+                            shadow = true,
+                            button = "war_show_deck",
+                            minw = 2,
+                            minh = 3,
+                        },
+                        nodes = {
+                            {n=G.UIT.R, config={align = "cm"}, nodes={
+                                {n=G.UIT.T, config={text = localize('k_view'), scale = 0.5, colour = G.C.WHITE}}
+                            }},
+                            {n=G.UIT.R, config={align = "cm"}, nodes={
+                                {n=G.UIT.T, config={text = localize('k_deck'), scale = 0.6, colour = G.C.WHITE}}
+                            }},
+                        }
+                    }
+                }
+            },
+        },
     }
+end
+
+function G.FUNCS.war_show_deck(e)
+    local temp = {}
+    for _, card_data in ipairs(e.config.ref_table) do
+        temp[#temp+1] = WAR.DECK_SYNC.reconstruct_playing_card(card_data)
+    end
+    local temp2 = SMODS.shallow_copy(G.playing_cards)
+    G.playing_cards = temp
+    local ret = G.UIDEF.view_deck(false)
+    ret.n = G.UIT.R
+    WAR.UI.open_popup(create_UIBox_generic_options({
+        contents = {
+            ret
+        },
+        back_func = "back_to_end_screen"
+    }))
+    G.playing_cards = temp2
+    for _, c in ipairs(temp) do
+        c:remove()
+        c = nil
+    end
 end
 
 local function _end_game_screen(won)
@@ -506,6 +563,10 @@ local function _end_game_screen(won)
             }),
         },
     })
+end
+
+function G.FUNCS.back_to_end_screen(e)
+    G.FUNCS.overlay_menu({ definition = _end_game_screen(WAR.GAME._end_won) })
 end
 
 function WAR.UI.show_win_game()
