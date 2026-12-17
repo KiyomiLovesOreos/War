@@ -74,6 +74,7 @@ function G.UIDEF.war_join_screen()
             { n=G.UIT.R, config={ align="cm", padding=0.1 }, nodes={
                 create_text_input({ id="war_join_code", w=5, h=0.9,
                     prompt_text=localize('war_lobby_code_prompt'), max_length=5, all_caps=true,
+                    enable_zero_input = true,
                     ref_table=WAR.UI._join_code, ref_value="code" }),
             }},
             UIBox_button({ label={localize('war_paste_code')}, button="war_paste_code",
@@ -351,8 +352,8 @@ local function war_ban_area(key)
         { bypass_discovery_center = true, bypass_discovery_ui = true })
     if not (ok and card) then return nil end
     card.ambient_tilt    = 0.7
-    card.states.drag.can = false          -- drag would pull it out of the grid
-
+    card.drag = function (self, offset)
+    end
     local area = CardArea(0, 0, G.CARD_W*BAN_SCALE, G.CARD_H*BAN_SCALE,
         { card_limit = 2, type = "title", highlight_limit = 0 })
     area:emplace(card)
@@ -365,7 +366,7 @@ local function war_ban_tag(key)
     if not (G.P_TAGS and G.P_TAGS[key]) then return nil end
     local ok, tag = pcall(Tag, key)
     if not (ok and tag) then return nil end
-    local ok2, node = pcall(tag.generate_UI, tag, G.CARD_H*BAN_SCALE*0.8)
+    local ok2, node = pcall(tag.generate_UI, tag, G.CARD_H*BAN_SCALE*0.6)
     if ok2 then return node end
 end
 
@@ -379,13 +380,7 @@ local function war_ban_cell(key, set)
     end
 
     return { n=G.UIT.C, config={ align="cm", padding=0.06, minw=BAN_CELL_W }, nodes={
-        { n=G.UIT.R, config={ align="cm", minh=G.CARD_H*BAN_SCALE + 0.08 }, nodes={ top } },
-        { n=G.UIT.R, config={ align="cm" }, nodes={
-            { n=G.UIT.T, config={
-                text=war_ban_name(key, set), scale=0.26,
-                colour=G.C.UI.TEXT_LIGHT, maxw=BAN_CELL_W*0.95,
-            }},
-        }},
+        { n=G.UIT.R, config={ align="cm", minh = set ~= "Tag" and G.CARD_H*BAN_SCALE + 0.08 or G.CARD_H*BAN_SCALE*0.6 + 0.08 }, nodes={ top } },
     }}
 end
 
@@ -407,29 +402,21 @@ function WAR.UI.bans_panel(gm_key, rs_key)
             end
         end
         if #keys > 0 then
-            out[#out+1] = { n=G.UIT.R, config={ align="cl", padding=0.04 }, nodes={
+            out[#out+1] = { n=G.UIT.R, config={ align="cm", padding=0.04 }, nodes={
                 { n=G.UIT.T, config={ text=localize(cat.label) or "", scale=0.34,
                     colour=G.C.ORANGE, shadow=true }},
             }}
-            local shown = math.min(#keys, BAN_MAX_SHOW)
-            local row = nil
-            for i, key in ipairs(keys) do
-                if i > shown then break end
-                if (i - 1) % BAN_COLS == 0 then
-                    row = {}
-                    out[#out+1] = { n=G.UIT.R, config={ align="cm" }, nodes=row }
-                end
+            local row = {}
+            for _, key in ipairs(keys) do
                 row[#row+1] = war_ban_cell(key, cat.set)
             end
-            if #keys > shown then
-                out[#out+1] = { n=G.UIT.R, config={ align="cl", padding=0.04 }, nodes={
-                    { n=G.UIT.T, config={
-                        text   = "+" .. (#keys - shown) .. " more",
-                        scale  = 0.28,
-                        colour = G.C.UI.TEXT_INACTIVE,
-                    }},
-                }}
-            end
+            out[#out+1] = {
+                n = G.UIT.R,
+                config = { align = "cm" },
+                nodes = {
+                    WAR.UI.ui_with_scrollbar(row, G.CARD_W * BAN_SCALE * 5)
+                }
+            }
         end
     end
 

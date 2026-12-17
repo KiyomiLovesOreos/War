@@ -442,6 +442,9 @@ function WAR.GAME.my_board()
         end
     end
     local rs = G.GAME and G.GAME.round_scores or {}
+    local deck = {}
+    for _, card in ipairs(G.playing_cards) do
+        deck[#deck+1] = WAR.DECK_SYNC.encode_playing_card(card)
     local hand_levels, hand_chips_mult = {}, {}
     if G.GAME and G.GAME.hands then
         for name, h in pairs(G.GAME.hands) do
@@ -455,7 +458,7 @@ function WAR.GAME.my_board()
         jokers               = jkeys,
         joker_names          = jnames,
         consumables          = ckeys,
-        deck                 = G.GAME and G.GAME.back and G.GAME.back.name,
+        deck                 = deck,
         vouchers             = vkeys,
         most_played_hand     = handname,
         most_played_hand_amt = amount,

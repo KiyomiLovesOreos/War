@@ -2,6 +2,11 @@
 
 WAR.UI = WAR.UI or {}
 
+SMODS.Font({
+    key = "war_m6x11",
+    path = "war-m6x11.ttf"
+})
+
 -- Stubs replaced by popups.lua / hud.lua
 function WAR.UI.show_waiting(msg)   WAR.log("[WAR UI stub] waiting: " .. tostring(msg)) end
 function WAR.UI.hide_waiting()      WAR.log("[WAR UI stub] hide_waiting") end

@@ -1736,11 +1736,11 @@ async def handle_game_stats(lobby, role, msg):
     # Final board for the end screen. Stored per role so whichever side finishes
     # last still gets the other's; relayed straight over when both are in.
     stats = {
-        'jokers':              list(msg.get('jokers') or [])[:12],
-        'joker_names':         list(msg.get('joker_names') or [])[:12],
-        'consumables':         list(msg.get('consumables') or [])[:12],
-        'deck':                msg.get('deck'),
-        'vouchers':            list(msg.get('vouchers') or [])[:12],
+        'jokers':              list(msg.get('jokers') or []),
+        'joker_names':         list(msg.get('joker_names') or []),
+        'consumables':         list(msg.get('consumables') or []),
+        'deck':                list(msg.get('deck') or []),
+        'vouchers':            list(msg.get('vouchers') or []),
         'most_played_hand':    msg.get('most_played_hand'),
         'most_played_hand_amt': float(msg.get('most_played_hand_amt') or 0),
         'skips':               float(msg.get('skips') or 0),

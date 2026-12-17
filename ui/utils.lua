@@ -171,4 +171,293 @@ function WAR.UI.mini_blind(center, size, node)
     })
 end
 
+function WAR.UI.cardarea_with_scrollbar(area, maxw)
+    local box = SMODS.UIScrollBox({
+        content = {
+            definition = {
+                n = G.UIT.ROOT,
+                config = { align = "cm", colour = G.C.CLEAR, padding = 0.1 },
+                nodes = {
+                    {
+                        n = G.UIT.O,
+                        config = { object = area },
+                    },
+                },
+            },
+            config = { align = "cm" },
+        },
+        overflow = {
+            node_config = {
+                maxw = maxw,
+                r = 0.1,
+            },
+        },
+    })
+    return {
+        n = G.UIT.C,
+        config = {
+            padding = 0.1,
+            align = "cm"
+        },
+        nodes = {
+            {
+                n = G.UIT.R,
+                nodes = {
+                    {
+                        n = G.UIT.O,
+                        config = {
+                            object = box
+                        }
+                    }
+                },
+            },
+            box.T.w > maxw and SMODS.GUI.scrollbar({
+                w = maxw,
+                bg_colour = { 0, 0, 0, 0.15 },
+                knob_colour = G.C.FILTER,
+                scroll_collision_obj = box,
+                horizontal = true,
+                h = 0.2,
+            }) or nil
+        },
+    }
+end
+
+function WAR.UI.ui_with_scrollbar(ui, maxw)
+    local box = SMODS.UIScrollBox({
+        content = {
+            definition = {
+                n = G.UIT.ROOT,
+                config = { align = "cm", colour = G.C.CLEAR, padding = 0.1 },
+                nodes = ui,
+            },
+            config = { align = "cm" },
+        },
+        overflow = {
+            node_config = {
+                maxw = maxw,
+                r = 0.1,
+            },
+        },
+    })
+    return {
+        n = G.UIT.C,
+        config = {
+            padding = 0.1,
+            align = "cm"
+        },
+        nodes = {
+            {
+                n = G.UIT.R,
+                nodes = {
+                    {
+                        n = G.UIT.O,
+                        config = {
+                            object = box
+                        }
+                    }
+                },
+            },
+            box.T.w > maxw and SMODS.GUI.scrollbar({
+                w = maxw,
+                bg_colour = { 0, 0, 0, 0.15 },
+                knob_colour = G.C.FILTER,
+                scroll_collision_obj = box,
+                horizontal = true,
+                h = 0.2,
+            }) or nil
+        },
+    }
+end
+
+local text_input_hook = create_text_input
+function create_text_input(args)
+    if args.disabled then
+        args.colour = G.C.GREY
+    end
+    local ret = text_input_hook(args)
+    if args.disabled then
+        ret.nodes[1].config.button = nil
+        ret.nodes[1].config.hover = nil
+        ret.nodes[1].nodes[1].nodes[1].config.func = nil
+        local ui_letters = ret.nodes[1].nodes[1].nodes[1].nodes
+        table.remove(ui_letters, #ui_letters)
+        table.remove(ui_letters, #ui_letters)
+    end
+    return ret
+end
+
+function G.FUNCS.war_increment_num_input(e)
+    local args = e.config.ref_table
+    local curr_val = tonumber(args.ref_table[args.ref_value])
+    curr_val = (curr_val or 0) + 1
+    args.ref_table[args.ref_value] = tostring(curr_val)
+    if args.callback then
+        args.callback()
+    end
+    local target_id = args.id or "text_input"
+    G.CONTROLLER.text_input_hook = e.UIBox:get_UIE_by_ID(target_id).children[1].children[1]
+    G.CONTROLLER.text_input_id = target_id
+    G.FUNCS.text_input_key({ key = "return", new_val = curr_val })
+end
+
+function G.FUNCS.war_decrement_num_input(e)
+    local args = e.config.ref_table
+    local curr_val = tonumber(args.ref_table[args.ref_value])
+    curr_val = (curr_val or 0) - 1
+    args.ref_table[args.ref_value] = tostring(curr_val)
+    if args.callback then
+        args.callback()
+    end
+    local target_id = args.id or "text_input"
+    G.CONTROLLER.text_input_hook = e.UIBox:get_UIE_by_ID(target_id).children[1].children[1]
+    G.CONTROLLER.text_input_id = target_id
+    G.FUNCS.text_input_key({ key = "return", new_val = curr_val })
+end
+
+function G.FUNCS.war_can_increment(e)
+    local args = e.config.ref_table
+    local curr_val = tonumber(args.ref_table[args.ref_value])
+    if args.disabled then
+        e.config.colour = G.C.GREY
+        e.config.button = nil
+    end
+    if e.config.increment then
+        if not args.max or (args.max and curr_val + 1 <= args.max) then
+            e.config.colour = args.colour
+            e.config.button = "war_increment_num_input"
+        else
+            e.config.colour = G.C.GREY
+            e.config.button = nil
+        end
+    else
+        if not args.min or (args.min and curr_val - 1 >= args.min) then
+            e.config.colour = args.colour
+            e.config.button = "war_decrement_num_input"
+        else
+            e.config.colour = G.C.GREY
+            e.config.button = nil
+        end
+    end
+    
+end
+
+-- NOTE TO SELF - input_args must have distinct ids if you display multiple number inputs simultaneously
+function WAR.UI.number_input(input_args, label_args)
+    input_args.w = input_args.w or 2.5
+    input_args.h = input_args.h or 0.7
+    if input_args.disabled then
+        input_args.colour = G.C.GREY
+    end
+    input_args.war_number_input = true
+    local input = {
+        n = G.UIT.R,
+        config = { align = "cm", padding = 0.1 },
+        nodes = {
+            {
+                n = G.UIT.C,
+                config = {
+                    minh = input_args.h - 0.1,
+                    minw = input_args.h - 0.1,
+                    align = "cm",
+                    padding = 0.1,
+                    colour = input_args.colour or G.C.BLUE,
+                    hover = true,
+                    shadow = true,
+                    ref_table = input_args,
+                    func = "war_can_increment",
+                    button = "war_decrement_num_input",
+                    r = 0.1,
+                },
+                nodes = {
+                    {
+                        n = G.UIT.T,
+                        config = { text = "-1", colour = G.C.WHITE, scale = input_args.text_scale or 0.4 }
+                    },
+                }
+            },
+            create_text_input(input_args),
+            {
+                n = G.UIT.C,
+                config = {
+                    minh = input_args.h - 0.1,
+                    minw = input_args.h - 0.1,
+                    align = "cm",
+                    padding = 0.1,
+                    colour = input_args.colour or G.C.BLUE,
+                    hover = true,
+                    shadow = true,
+                    increment = true,
+                    ref_table = input_args,
+                    func = "war_can_increment",
+                    button = "war_increment_num_input",
+                    r = 0.1,
+                },
+                nodes = {
+                    {
+                        n = G.UIT.T,
+                        config = { text = "+1", colour = G.C.WHITE, scale = input_args.text_scale or 0.4 }
+                    },
+                }
+            },
+        }
+    }
+    if label_args then
+        local range_desc = nil
+        if input_args.max and input_args.min then
+            range_desc = "(" .. input_args.min .. "-" .. input_args.max .. ")"
+        elseif input_args.max then
+            range_desc = "(<" .. input_args.max .. ")"
+        elseif input_args.min then
+            range_desc = "(>" .. input_args.min .. ")"
+        end
+        input = {
+            n = G.UIT.R,
+            config = { align = "cm" },
+            nodes = {
+                {
+                    n = G.UIT.C,
+                    config = { align = "cm" },
+                    nodes = {
+                        {
+                            n = G.UIT.R,
+                            config = { padding = 0.2, align = "cm" },
+                            nodes = {
+                                {
+                                    n = G.UIT.T,
+                                    config = {
+                                        text = label_args.label,
+                                        scale = label_args.scale,
+                                        colour = label_args.colour,
+                                    }
+                                },
+                                range_desc and {
+                                    n = G.UIT.T,
+                                    config = {
+                                        text = range_desc,
+                                        scale = label_args.scale * 0.9,
+                                        colour = G.C.UI.TEXT_INACTIVE,
+                                    }
+                                } or nil,
+                            }
+                        },
+                        input
+                    }
+                }
+            }
+        }
+    end
+    return input
+end
+
+function WAR.UI.set_letters(str, letters)
+    for i = 1, #letters do
+        if i <= string.len(str) then
+            letters[i] = string.sub(str, i, i)
+        else
+            letters[i] = ""
+        end
+    end
+end
+
 WAR.log("[WAR] ui/utils loaded")

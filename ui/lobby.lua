@@ -430,22 +430,12 @@ function G.UIDEF.war_lobby_bar()
     -- Gray  = nobody has readied yet (or only self is ready, waiting for peer)
     -- Red   = opponent is ready and waiting on you
     -- Green = both ready, game starting
-    local ready_col
-    if not can_ready then
-        ready_col = G.C.GREY
-    elseif WAR.LOBBY.ready and WAR.LOBBY.peer_ready then
-        ready_col = G.C.GREEN
-    elseif WAR.LOBBY.peer_ready then
-        ready_col = G.C.RED
-    elseif WAR.LOBBY.ready then
-        ready_col = G.C.ORANGE
-    else
-        ready_col = G.C.GREY
-    end
+    local ready_col = G.C.GREY
     local slot1 = UIBox_button({
         id="war_lobby_s1", col=true,
         label={WAR.LOBBY.ready and localize('war_unready') or localize('war_ready')},
         button=can_ready and "war_lobby_ready" or nil,
+        func = "war_update_lobby_ready",
         colour=ready_col,
         minw=3.5, minh=1.55, scale=0.5,
     })
@@ -504,18 +494,29 @@ function G.UIDEF.war_lobby_bar()
     }
 end
 
+function G.FUNCS.war_update_lobby_ready(e)
+    local is_host  = WAR.LOBBY.is_host
+    local has_peer = WAR.LOBBY.guest_name ~= nil
+    local can_ready = not is_host or has_peer
+    local ready_col
+    if not can_ready then
+        ready_col = G.C.GREY
+        e.config.button = nil
+    elseif WAR.LOBBY.ready and WAR.LOBBY.peer_ready then
+        ready_col = G.C.GREEN
+        e.config.button = "war_lobby_ready"
+    elseif WAR.LOBBY.ready then
+        ready_col = G.C.ORANGE
+        e.config.button = "war_lobby_ready"
+    else
+        ready_col = G.C.BLUE
+        e.config.button = "war_lobby_ready"
+    end
+    e.config.colour = ready_col
+end
+
 function G.FUNCS.war_lobby_ready(e)
     WAR.LOBBY.ready = not WAR.LOBBY.ready
-    -- Mirror the same gray/red/green logic as the bar builder
-    if WAR.LOBBY.ready and WAR.LOBBY.peer_ready then
-        e.config.colour = G.C.GREEN
-    elseif WAR.LOBBY.peer_ready then
-        e.config.colour = G.C.RED
-    elseif WAR.LOBBY.ready then
-        e.config.colour = G.C.ORANGE
-    else
-        e.config.colour = G.C.GREY
-    end
     e.children[1].children[1].config.text = WAR.LOBBY.ready and localize('war_unready') or localize('war_ready')
     e.UIBox:recalculate()
     WAR.NET.send({ action = WAR.LOBBY.ready and "ready" or "unready" })
@@ -573,14 +574,14 @@ end
 -- Toggle for host: interactive. For guest: arrows/button disabled, same visual.
 -- `cfg` is the table the value lives on: the lobby's shared config, or the
 -- practice store when these are a solo player's own settings.
-local function war_toggle(label, ref_value, cfg)
+local function war_toggle(label, ref_value, cfg, custom_callback)
     cfg = cfg or WAR.LOBBY.config
     if cfg[ref_value] == nil then cfg[ref_value] = false end
     local t = create_toggle({
         label     = label,
         ref_table = cfg,
         ref_value = ref_value,
-        callback  = function()
+        callback  = custom_callback or function()
             if cfg == WAR.LOBBY.config then
                 WAR.NET.send({ action="config", [ref_value]=cfg[ref_value] })
                 -- Ruleset options also travel as one table, so a value the relay
@@ -620,34 +621,58 @@ local function war_toggle_row(label, ref_value, cfg)
     }}
 end
 
-local function war_opts_general_content()
+local function war_opts_settings_content()
     local cfg  = WAR.LOBBY.config
 
     -- Lives / HP control: cycle for vanilla, cycle for Attrition.
     local lives_ctrl
     if cfg.gamemode == "attrition" then
-        local hp_opts = { "50","100","150","200","250","300","350","400","450","500" }
         local cur_hp  = tonumber(cfg.lives) or 100
-        local hp_idx  = 2   -- default: 100
-        for i, v in ipairs(hp_opts) do
-            if tonumber(v) == cur_hp then hp_idx = i end
-        end
-        lives_ctrl = create_option_cycle({
-            options        = WAR.LOBBY.is_host and hp_opts or { tostring(cur_hp) },
-            opt_callback   = WAR.LOBBY.is_host and "war_set_hp" or nil,
-            current_option = WAR.LOBBY.is_host and hp_idx or 1,
-            minw=4, scale=0.45, label=localize('war_opt_starting_hp'),
+        WAR.LOBBY.config._hp_val = tostring(cur_hp)
+        -- lives_ctrl = create_option_cycle({
+        --     options        = WAR.LOBBY.is_host and hp_opts or { tostring(cur_hp) },
+        --     opt_callback   = WAR.LOBBY.is_host and "war_set_hp" or nil,
+        --     current_option = WAR.LOBBY.is_host and hp_idx or 1,
+        --     minw=4, scale=0.45, label=localize('war_opt_starting_hp'),
+        -- })
+        lives_ctrl = WAR.UI.number_input({
+            ref_table = WAR.LOBBY.config,
+            ref_value = "_hp_val",
+            min = 1,
+            max = 1000,
+            disabled = not WAR.LOBBY.is_host,
+            callback = function ()
+                G.FUNCS.war_set_hp({to_val = WAR.LOBBY.config._hp_val})
+            end,
+            id = "hp_input",
+        }, {
+            label = localize('war_opt_starting_hp'),
+            scale = 0.3,
+            colour = G.C.UI.TEXT_LIGHT
         })
     else
-        local opts = {}
-        for i = 2, 32 do opts[#opts+1] = tostring(i) end
         local cur = tonumber(cfg.lives) or 4
-        local idx = math.max(1, math.min(#opts, cur - 1))
-        lives_ctrl = create_option_cycle({
-            options        = WAR.LOBBY.is_host and opts or {tostring(cfg.lives or 4)},
-            opt_callback   = WAR.LOBBY.is_host and "war_set_lives" or nil,
-            current_option = WAR.LOBBY.is_host and idx or 1,
-            minw=4, scale=0.45, label=localize('war_opt_lives'),
+        WAR.LOBBY.config._lives_val = tostring(cur)
+        -- lives_ctrl = create_option_cycle({
+        --     options        = WAR.LOBBY.is_host and opts or {tostring(cfg.lives or 4)},
+        --     opt_callback   = WAR.LOBBY.is_host and "war_set_lives" or nil,
+        --     current_option = WAR.LOBBY.is_host and idx or 1,
+        --     minw=4, scale=0.45, label=localize('war_opt_lives'),
+        -- })
+        lives_ctrl = WAR.UI.number_input({
+            ref_table = WAR.LOBBY.config,
+            ref_value = "_lives_val",
+            min = 1,
+            max = 100,
+            disabled = not WAR.LOBBY.is_host,
+            callback = function ()
+                G.FUNCS.war_set_lives({to_val = WAR.LOBBY.config._lives_val})
+            end,
+            id = "lives_input",
+        }, {
+            label = localize('war_opt_lives'),
+            scale = 0.3,
+            colour = G.C.UI.TEXT_LIGHT
         })
     end
 
@@ -656,36 +681,116 @@ local function war_opts_general_content()
         and { "30", "45", "60", "90", "120" }
         or  { localize('war_timer_off'), "30", "60", "90", "120" }
     local timer_secs  = tonumber(cfg.timer_seconds) or 0
+    WAR.LOBBY.config._timer = tostring(timer_secs)
+    WAR.LOBBY.config._timer_disabled = false
     local timer_idx   = is_otc and 3 or 1   -- OTC default: 60 (index 3 of its list)
     for i, v in ipairs(timer_opts) do
         if tonumber(v) == timer_secs then timer_idx = i end
     end
     local guest_timer_label = is_otc and tostring(timer_secs > 0 and timer_secs or 60)
                                       or (timer_secs > 0 and tostring(timer_secs) or localize('war_timer_off'))
-    local timer_ctrl = create_option_cycle({
-        options        = WAR.LOBBY.is_host and timer_opts or { guest_timer_label },
-        opt_callback   = WAR.LOBBY.is_host and "war_set_timer" or nil,
-        current_option = WAR.LOBBY.is_host and timer_idx or 1,
-        minw=4, scale=0.45, label=localize('war_opt_timer'),
+    -- local timer_ctrl = create_option_cycle({
+    --     options        = WAR.LOBBY.is_host and timer_opts or { guest_timer_label },
+    --     opt_callback   = WAR.LOBBY.is_host and "war_set_timer" or nil,
+    --     current_option = WAR.LOBBY.is_host and timer_idx or 1,
+    --     minw=4, scale=0.45, label=localize('war_opt_timer'),
+    -- })
+    local timer_ctrl = {
+        n = G.UIT.R,
+        config = { align = "cm" },
+        nodes = {
+            {
+                n = G.UIT.C,
+                config = { align = "cm" },
+                nodes = {
+                    WAR.UI.number_input({
+                        ref_table = WAR.LOBBY.config,
+                        ref_value = "_timer",
+                        min = 30,
+                        max = 240,
+                        disabled = not WAR.LOBBY.is_host,
+                        callback = function ()
+                            G.FUNCS.war_set_timer({ to_val = WAR.LOBBY.config._timer, timer_disabled = WAR.LOBBY.config._timer_disabled })
+                        end,
+                        id = "timer_input",
+                    }, {
+                        label = localize('war_opt_timer'),
+                        scale = 0.3,
+                        colour = G.C.UI.TEXT_LIGHT
+                    })
+                }
+            },
+            {
+                n = G.UIT.C,
+                config = { minw = 0.2, minh = 0.1 },
+            },
+            {
+                n = G.UIT.C,
+                config = { align = "cm" },
+                nodes = {
+                    war_toggle(localize("war_disable_timer"), "_timer_disabled", WAR.LOBBY.config, function()
+                        G.FUNCS.war_set_timer({ to_val = WAR.LOBBY.config._timer, timer_disabled = WAR.LOBBY.config._timer_disabled })
+                    end)
+                }
+            }
+        }
+    }
+
+    local pvp_ante     = tonumber(cfg.pvp_start_ante) or 3
+    WAR.LOBBY.config._pvp_ante_val = tostring(pvp_ante)
+    -- local pvp_ante_ctrl = create_option_cycle({
+    --     options        = WAR.LOBBY.is_host and ante_opts or { tostring(pvp_ante) },
+    --     opt_callback   = WAR.LOBBY.is_host and "war_set_pvp_ante" or nil,
+    --     current_option = WAR.LOBBY.is_host and pvp_ante_idx or 1,
+    --     minw=4, scale=0.45, label=localize('war_opt_pvp_ante'),
+    -- })
+    local pvp_ante_ctrl = WAR.UI.number_input({
+        ref_table = WAR.LOBBY.config,
+        ref_value = "_pvp_ante_val",
+        min = 1,
+        max = 8,
+        disabled = not WAR.LOBBY.is_host,
+        callback = function ()
+            G.FUNCS.war_set_pvp_ante({to_val = WAR.LOBBY.config._pvp_ante_val})
+        end,
+        id = "pvp_ante_input",
+    }, {
+        label = localize('war_opt_pvp_ante'),
+        scale = 0.3,
+        colour = G.C.UI.TEXT_LIGHT
     })
 
-    local ante_opts = {}
-    for i = 1, 8 do ante_opts[#ante_opts+1] = tostring(i) end
-    local pvp_ante     = tonumber(cfg.pvp_start_ante) or 3
-    local pvp_ante_idx = math.max(1, math.min(#ante_opts, pvp_ante))
-    local pvp_ante_ctrl = create_option_cycle({
-        options        = WAR.LOBBY.is_host and ante_opts or { tostring(pvp_ante) },
-        opt_callback   = WAR.LOBBY.is_host and "war_set_pvp_ante" or nil,
-        current_option = WAR.LOBBY.is_host and pvp_ante_idx or 1,
-        minw=4, scale=0.45, label=localize('war_opt_pvp_ante'),
-    })
+    local top_row = {
+        n = G.UIT.R,
+        config = { align = "cm" },
+        nodes = {
+            {
+                n = G.UIT.C,
+                config = { align = "cm" },
+                nodes = {
+                    lives_ctrl
+                }
+            },
+            {
+                n = G.UIT.C,
+                config = { minw = 0.2, minh = 0.1 },
+            },
+            {
+                n = G.UIT.C,
+                config = { align = "cm" },
+                nodes = {
+                    pvp_ante_ctrl
+                }
+            }
+        }
+    }
 
     return { n=G.UIT.ROOT, config={
         emboss=0.05, minh=4, r=0.1, minw=10,
         align="tm", padding=0.2, colour=G.C.BLACK,
     }, nodes= cfg.gamemode == "peace"
         and {}   -- peace has no lives/ante/timer; its options are in the Ruleset tab
-        or  { lives_ctrl, pvp_ante_ctrl, timer_ctrl }
+        or  { top_row, timer_ctrl }
     }
 end
 
@@ -785,7 +890,7 @@ local function war_opts_bans_content()
         emboss=0.05, minh=4, r=0.1, minw=10,
         align="tm", padding=0.2, colour=G.C.BLACK,
     }, nodes={
-        { n=G.UIT.C, config={ align="tl" }, nodes=WAR.UI.bans_panel(
+        { n=G.UIT.C, config={ align="cm" }, nodes=WAR.UI.bans_panel(
             WAR.LOBBY.config.gamemode, WAR.LOBBY.config.ruleset) },
     }}
 end
@@ -796,7 +901,7 @@ end
 local function war_opts_tab_list()
     local cfg = WAR.LOBBY.config
     local tabs = {
-        { key = "general",  label = localize('war_tab_general'),  make = war_opts_general_content  },
+        { key = "settings",  label = localize('war_tab_settings'),  make = war_opts_settings_content  },
         { key = "gameplay", label = localize('war_tab_gameplay'), make = war_opts_gameplay_content },
     }
     if #WAR.layer_options(cfg.gamemode, cfg.ruleset) > 0 then
@@ -809,16 +914,32 @@ end
 function G.UIDEF.war_options_popup(back_func)
     local top = {}
     if not WAR.LOBBY.is_host then
-        top[1] = { n=G.UIT.R, config={ align="cm", padding=0.3 }, nodes={
-            { n=G.UIT.T, config={
-                text=localize('war_host_only'),
-                scale=0.5, colour=G.C.UI.TEXT_LIGHT, shadow=true,
-            }},
+        top[1] = { n=G.UIT.R, config={ align="cm" }, nodes={
+            {
+                n = G.UIT.C,
+                config = { align = "cm" },
+                nodes = {
+                    {
+                        n = G.UIT.R,
+                        config = { padding = 0.1 },
+                        nodes = {
+                            { n=G.UIT.T, config={
+                                text=localize('war_host_only'),
+                                scale=0.5, colour=G.C.UI.TEXT_LIGHT, shadow=true,
+                            }},
+                        }
+                    },
+                    {
+                        n = G.UIT.R,
+                        config = { minw = 0.5, minh = 0.6 },
+                    },
+                }
+            },
         }}
     end
 
     local tabs   = war_opts_tab_list()
-    local chosen = WAR.LOBBY.opts_tab or "general"
+    local chosen = WAR.LOBBY.opts_tab or "settings"
     local entries, found = {}, false
     for _, t in ipairs(tabs) do
         if t.key == chosen then found = true end
@@ -829,9 +950,9 @@ function G.UIDEF.war_options_popup(back_func)
         }
     end
     -- The pair lost the tab the popup was on (a ruleset change, a stale tab
-    -- from the previous lobby): land on General instead of on no tab at all.
+    -- from the previous lobby): land on settings instead of on no tab at all.
     if not found then
-        chosen = "general"
+        chosen = "settings"
         for i, t in ipairs(tabs) do entries[i].chosen = (t.key == chosen) end
     end
     WAR.LOBBY.opts_tab = chosen
@@ -846,9 +967,9 @@ function G.UIDEF.war_options_popup(back_func)
 end
 
 function G.FUNCS.war_lobby_options(e)
-    -- Fresh opens land on General; the page buttons reopen straight onto
+    -- Fresh opens land on settings; the page buttons reopen straight onto
     -- Gameplay by setting opts_tab themselves.
-    WAR.LOBBY.opts_tab = "general"
+    WAR.LOBBY.opts_tab = "settings"
     WAR.UI.open_instant(G.UIDEF.war_options_popup())
 end
 
@@ -913,7 +1034,8 @@ end
 function G.FUNCS.war_set_timer(args)
     if not WAR.LOBBY.is_host then return end
     local v = args.to_val
-    WAR.LOBBY.config.timer_seconds = (v == localize('war_timer_off')) and 0 or tonumber(v) or 0
+    local timer_off = args.timer_disabled
+    WAR.LOBBY.config.timer_seconds = timer_off and 0 or tonumber(v) or 0
     WAR.NET.send({ action="config", timer_seconds=WAR.LOBBY.config.timer_seconds })
     if WAR.UI.create_lobby_panels then WAR.UI.create_lobby_panels() end
 end
