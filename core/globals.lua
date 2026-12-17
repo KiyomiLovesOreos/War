@@ -88,6 +88,57 @@ end
 function WAR.resolve_gamemode(key) return WAR.resolve(WAR.GAMEMODES and WAR.GAMEMODES[key or ""]) end
 function WAR.resolve_ruleset(key) return WAR.resolve(WAR.RULESETS[key or ""]) end
 
+-- Normalize a ruleset config value (string key, array of keys, or nil) to a
+-- deduplicated array of valid, non-vanilla keys.  "vanilla" is silently
+-- dropped because it is the implicit baseline, not an additive ruleset.
+function WAR.ruleset_keys(rs)
+    if not rs then return {} end
+    local list = type(rs) == "table" and rs or { rs }
+    local seen, out = {}, {}
+    for _, k in ipairs(list) do
+        if type(k) == "string" and k ~= "vanilla" and not seen[k] and WAR.RULESETS[k] then
+            seen[k] = true
+            out[#out + 1] = k
+        end
+    end
+    return out
+end
+
+-- Resolve and blend any number of rulesets into one merged table, in the order
+-- they appear.  Accepts whatever WAR.LOBBY.config.ruleset can hold: a single
+-- key string, an array of keys, or nil.  Returns nil when no valid keys remain
+-- after filtering.  A single valid key is equivalent to resolve_ruleset.
+function WAR.blend_rulesets(rs)
+    local keys = WAR.ruleset_keys(rs)
+    if #keys == 0 then return nil end
+    if #keys == 1 then return WAR.resolve_ruleset(keys[1]) end
+    local out = {}
+    for _, k in ipairs(keys) do
+        local resolved = WAR.resolve_ruleset(k)
+        if resolved then merge_layer(resolved, out) end
+    end
+    return out
+end
+
+-- True when key is among the active rulesets in rs (string or array).
+-- Use this instead of `rs == "key"` so blended rulesets work correctly.
+function WAR.has_ruleset(rs, key)
+    for _, k in ipairs(WAR.ruleset_keys(rs)) do
+        if k == key then return true end
+    end
+    return false
+end
+
+
+-- Call fn(def) for every valid ruleset in rs (string key or array of keys).
+-- blended ruleset without hardcoding which keys are present.
+function WAR.each_ruleset(rs, fn)
+    for _, k in ipairs(WAR.ruleset_keys(rs)) do
+        local def = WAR.RULESETS[k]
+        if def then fn(def) end
+    end
+end
+
 function WAR.has_modifier(name)
     for _, n in ipairs(WAR.MODIFIERS) do if n == name then return true end end
     return false
@@ -140,7 +191,7 @@ end
 -- Every banned key from a gamemode + ruleset pair, as key -> true.
 function WAR.banned_keys_for(gm_key, rs_key)
     local out = {}
-    for _, src in ipairs({ WAR.resolve_gamemode(gm_key), WAR.resolve_ruleset(rs_key) }) do
+    for _, src in ipairs({ WAR.resolve_gamemode(gm_key), WAR.blend_rulesets(rs_key) }) do
         for _, cat in ipairs(WAR.BAN_CATEGORIES) do
             for _, k in ipairs(src and src[cat.field] or {}) do
                 out[k] = true
@@ -175,7 +226,7 @@ end
 -- for them is not shown at all.
 function WAR.layer_options(gm_key, rs_key)
     local out, seen = {}, {}
-    for _, src in ipairs({ WAR.resolve_gamemode(gm_key or ""), WAR.resolve_ruleset(rs_key or "") }) do
+    for _, src in ipairs({ WAR.resolve_gamemode(gm_key or ""), WAR.blend_rulesets(rs_key) }) do
         for _, opt in ipairs(src and src.options or {}) do
             if opt.key and not seen[opt.key] then
                 seen[opt.key] = true

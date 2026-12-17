@@ -111,9 +111,10 @@ function Game:update(dt)
             gm, rs = WAR.LOBBY.config.gamemode, WAR.LOBBY.config.ruleset
         end
         local gm_layer = gm and WAR.GAMEMODES[gm]
-        local rs_layer = rs and WAR.RULESETS[rs]
         if gm_layer and gm_layer.update then gm_layer.update(self, layer_dt) end
-        if rs_layer and rs_layer.update then rs_layer.update(self, layer_dt) end
+        WAR.each_ruleset(rs, function(def)
+            if def.update then def.update(self, layer_dt) end
+        end)
     end
     -- Tick round-counter timer display while waiting for readyBlind.
     -- DynaText already reads G.GAME.round each frame, so just overwrite it.
@@ -444,6 +445,14 @@ function WAR.GAME.my_board()
     local deck = {}
     for _, card in ipairs(G.playing_cards) do
         deck[#deck+1] = WAR.DECK_SYNC.encode_playing_card(card)
+    local hand_levels, hand_chips_mult = {}, {}
+    if G.GAME and G.GAME.hands then
+        for name, h in pairs(G.GAME.hands) do
+            if type(h) == "table" and h.level then
+                hand_levels[name]     = h.level
+                hand_chips_mult[name] = { chips = h.chips or 0, mult = h.mult or 0 }
+            end
+        end
     end
     return {
         jokers               = jkeys,
@@ -460,6 +469,8 @@ function WAR.GAME.my_board()
         discarded            = (rs.cards_discarded and rs.cards_discarded.amt) or 0,
         spent                = (G.GAME and G.GAME.war_dollars_spent) or 0,
         round                = (G.GAME and G.GAME.round) or 0,
+        hand_levels          = hand_levels,
+        hand_chips_mult      = hand_chips_mult,
     }
 end
 
@@ -498,6 +509,8 @@ function WAR.GAME.send_board_stats()
         discarded            = board.discarded,
         spent                = board.spent,
         round                = board.round,
+        hand_levels          = board.hand_levels,
+        hand_chips_mult      = board.hand_chips_mult,
     })
     WAR.log(("[WAR NET] gameStats jokers=%d consumables=%d"):format(#board.jokers, #board.consumables))
 end
@@ -1335,10 +1348,12 @@ WAR.calculate = function(self, context)
             local r = WAR.GAMEMODES[gm]["calculate"](self, context)
             if type(r) == 'table' then for k, v in pairs(r) do flags[k] = v end end
         end
-        if WAR.RULESETS[rs] and WAR.RULESETS[rs]["calculate"] then
-            local r = WAR.RULESETS[rs]["calculate"](self, context)
-            if type(r) == 'table' then for k, v in pairs(r) do flags[k] = v end end
-        end
+        WAR.each_ruleset(rs, function(def)
+            if def.calculate then
+                local r = def.calculate(self, context)
+                if type(r) == 'table' then for k, v in pairs(r) do flags[k] = v end end
+            end
+        end)
 
         -- Practice plays the ruleset solo; everything below counts toward
         -- match achievements and has no business firing in a solo run.

@@ -67,7 +67,7 @@ is_wrapped = function(card)
     -- sprites can be checked without waiting for a real shop roll.
     if card._war_xmas_force then return true end
     local _, ruleset = WAR.active_pair()
-    if ruleset ~= 'xmas' then return false end
+    if not WAR.has_ruleset(ruleset, 'xmas') then return false end
     local area = card.area
     if area ~= G.shop_jokers and area ~= G.shop_booster and area ~= G.pack_cards then return false end
     local ignored = WAR.RULESETS['xmas'].ignoredSets

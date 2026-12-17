@@ -7,7 +7,7 @@ WAR.RULESETS["rushdown"] = {
 local _rushdown_orig_select = G.FUNCS.select_blind
 G.FUNCS.select_blind = function(e)
     local _, rs = WAR.active_pair()
-    if rs == "rushdown" then
+    if WAR.has_ruleset(rs, "rushdown") then
         local id = e and e.config and e.config.id
         if id == "Small" or id == "Big" then return end
     end
@@ -21,7 +21,7 @@ local _rushdown_orig_bch = G.FUNCS.blind_choice_handler
 G.FUNCS.blind_choice_handler = function(e)
     _rushdown_orig_bch(e)
     local _, rs = WAR.active_pair()
-    if rs ~= "rushdown" then return end
+    if not WAR.has_ruleset(rs, "rushdown") then return end
     local id = e and e.config and e.config.id
     if not id or id == "Boss" then return end
     local rr = G.GAME and G.GAME.round_resets
