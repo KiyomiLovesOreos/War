@@ -124,6 +124,6 @@ end
 local showman_ref = SMODS.showman
 function SMODS.showman(card_key)
     local _, ruleset = WAR.active_pair()
-    if ruleset == "weeworld" and WAR.option_value("weeworld_showman") then return true end
+    if WAR.has_ruleset(ruleset, "weeworld") and WAR.option_value("weeworld_showman") then return true end
 	return showman_ref(card_key)
 end

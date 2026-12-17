@@ -396,7 +396,7 @@ function WAR.UI.bans_panel(gm_key, rs_key)
     -- run has no lobby options, so it resolves without any modifier.
     WAR.sync_option_modifiers(WAR.PRACTICE.picking and {} or (WAR.LOBBY and WAR.LOBBY.config))
     local gm = WAR.resolve_gamemode(gm_key)
-    local rs = WAR.resolve_ruleset(rs_key)
+    local rs = WAR.blend_rulesets(rs_key)
     local out = {}
 
     for _, cat in ipairs(WAR.BAN_CATEGORIES) do

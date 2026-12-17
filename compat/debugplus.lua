@@ -47,6 +47,51 @@ local function war_command(args, rawArgs, d)
     local sub  = tostring((args and args[1]) or ""):lower()
     local xmas = WAR.RULESETS and WAR.RULESETS['xmas']
 
+    -- war lobby [gamemode] [ruleset1[,ruleset2,...]]
+    -- Creates a lobby with the given gamemode and one or more rulesets.
+    -- Defaults: gamemode=vanilla, ruleset=standard.
+    -- Example: war lobby vanilla xmas,packaged
+    if sub == "lobby" then
+        local gm_key = tostring(args[2] or "vanilla"):lower()
+        local rs_raw = tostring(args[3] or "standard"):lower()
+
+        if not (WAR.GAMEMODES and WAR.GAMEMODES[gm_key]) then
+            local valid = {}
+            for k in pairs(WAR.GAMEMODES or {}) do valid[#valid+1] = k end
+            table.sort(valid)
+            return ("unknown gamemode '%s'  (valid: %s)"):format(gm_key, table.concat(valid, ", ")), "ERROR"
+        end
+
+        -- rs_raw is comma-separated; split and validate each key.
+        local rs_keys = {}
+        for part in rs_raw:gmatch("[^,]+") do
+            local k = part:match("^%s*(.-)%s*$")
+            if k ~= "" and k ~= "vanilla" then
+                if not (WAR.RULESETS and WAR.RULESETS[k]) then
+                    local valid = {}
+                    for rk in pairs(WAR.RULESETS or {}) do valid[#valid+1] = rk end
+                    table.sort(valid)
+                    return ("unknown ruleset '%s'  (valid: %s)"):format(k, table.concat(valid, ", ")), "ERROR"
+                end
+                rs_keys[#rs_keys+1] = k
+            end
+        end
+        if #rs_keys == 0 then rs_keys = { "standard" } end
+
+        WAR.LOBBY.config.gamemode = gm_key
+        WAR.LOBBY.config.ruleset  = #rs_keys == 1 and rs_keys[1] or rs_keys
+
+        local ok, err = WAR.LOBBY.create()
+        if not ok then
+            return ("lobby create failed: %s"):format(tostring(err)), "ERROR"
+        end
+
+        local rs_display = type(WAR.LOBBY.config.ruleset) == "table"
+            and table.concat(WAR.LOBBY.config.ruleset, "+")
+            or  tostring(WAR.LOBBY.config.ruleset)
+        return ("creating lobby: gamemode=%s  ruleset=%s"):format(gm_key, rs_display)
+    end
+
     if sub == "packs" then
         local cache = G.GAME and G.GAME._packaged_cache
         if not cache then
@@ -70,7 +115,7 @@ local function war_command(args, rawArgs, d)
         return "xmas ruleset is not loaded", "ERROR"
     end
     if sub ~= "wrap" and sub ~= "unwrap" then
-        return "usage: war wrap [extra] | war unwrap | war packs", "ERROR"
+        return "usage: war lobby [gamemode] [ruleset[,ruleset...]] | war wrap [extra] | war unwrap | war packs", "ERROR"
     end
     local card = hovered_card(d)
     if not card then
@@ -90,8 +135,12 @@ end
 
 dp.addCommand({
     name      = "war",
-    shortDesc = "War debug: wrap/unwrap the hovered card, dump pack cache",
-    desc      = "war wrap [extra]  - gift-wrap the card under the mouse\n" ..
+    shortDesc = "War debug: create lobby, wrap/unwrap the hovered card, dump pack cache",
+    desc      = "war lobby [gamemode] [ruleset[,ruleset...]]\n" ..
+                "                    create a lobby with that pair; rulesets are\n" ..
+                "                    comma-separated for a blend (e.g. xmas,packaged)\n" ..
+                "                    defaults: vanilla / standard\n" ..
+                "war wrap [extra]  - gift-wrap the card under the mouse\n" ..
                 "                    pass 'extra' (or 1/yes/on/true) to also\n" ..
                 "                    show the obscured-name Extra Info hint\n" ..
                 "war unwrap        - restore that card\n" ..

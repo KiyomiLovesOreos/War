@@ -327,6 +327,7 @@ function WAR.UI.on_lobby_created(code)
     G.FUNCS.wipe_on()
     G.E_MANAGER:add_event(Event({
         no_delete = true,
+        blockable = false,
         func = function()
             if G.OVERLAY_MENU then G.FUNCS.exit_overlay_menu() end
             local ok, err = pcall(WAR.UI.show_lobby, G.UIDEF.war_lobby_bar())
@@ -2118,7 +2119,11 @@ function WAR.UI.update_lobby_info()
 
     local cfg     = WAR.LOBBY.config
     local gm_key  = cfg.gamemode or "vanilla"
-    local rs_key  = cfg.ruleset  or "standard"
+    local rs_raw  = cfg.ruleset  or "standard"
+
+    -- rs_raw may be a string key or an array of keys for a blended ruleset.
+    local rs_keys = WAR.ruleset_keys and WAR.ruleset_keys(rs_raw)
+                    or (type(rs_raw) == "table" and rs_raw or { rs_raw })
 
     -- Localize names, falling back to the raw key if the loc entry is missing.
     local function loc_or_key(k)
@@ -2126,7 +2131,17 @@ function WAR.UI.update_lobby_info()
         return (n == "ERROR" or n == nil) and k or n
     end
     local gm_name = loc_or_key('war_gm_' .. gm_key .. '_name')
-    local rs_name = loc_or_key('war_rs_' .. rs_key .. '_name')
+    local rs_name
+    if #rs_keys <= 1 then
+        local k = rs_keys[1] or (type(rs_raw) == "string" and rs_raw) or "standard"
+        rs_name = loc_or_key('war_rs_' .. k .. '_name')
+    else
+        local parts = {}
+        for _, k in ipairs(rs_keys) do
+            parts[#parts + 1] = loc_or_key('war_rs_' .. k .. '_name')
+        end
+        rs_name = table.concat(parts, " + ")
+    end
 
     G.HUD_war_lobby_info = UIBox({
         definition = {

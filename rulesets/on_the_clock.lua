@@ -28,7 +28,7 @@ end
 function WAR.OTC.grant_entry()
     if not WAR.GAME.active then return end
     local _, rs = WAR.active_pair()
-    if rs ~= "on_the_clock" then return end
+    if not WAR.has_ruleset(rs, "on_the_clock") then return end
     WAR.OTC.time_left = (WAR.OTC.time_left or 0) + otc_amount()
 end
 
@@ -42,7 +42,7 @@ WAR.RULESETS["on_the_clock"].update = function(self, dt)
         return
     end
     local _, rs = WAR.active_pair()
-    if rs ~= "on_the_clock" then return end
+    if not WAR.has_ruleset(rs, "on_the_clock") then return end
     if WAR.OTC.time_left == nil then return end
 
     if WAR.GAME.is_pvp_blind then
