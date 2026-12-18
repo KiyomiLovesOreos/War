@@ -359,7 +359,6 @@ function WAR.SYNC.tick()
             WAR.UI.refresh_hud()
 
         elseif a == "enemyStats" then
-            print(m)
             WAR.GAME.enemy_stats = {
                 jokers               = m.jokers or {},
                 joker_names          = m.joker_names or {},
