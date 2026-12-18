@@ -445,6 +445,7 @@ function WAR.GAME.my_board()
     local deck = {}
     for _, card in ipairs(G.playing_cards) do
         deck[#deck+1] = WAR.DECK_SYNC.encode_playing_card(card)
+    end
     local hand_levels, hand_chips_mult = {}, {}
     if G.GAME and G.GAME.hands then
         for name, h in pairs(G.GAME.hands) do
