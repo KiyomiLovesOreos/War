@@ -417,6 +417,8 @@ return {
             war_consumables           = "Consumables",
             war_vouchers              = "Vouchers",
             war_highest_pvp           = "Best PVP Score",
+            war_poker                 = "Poker",
+            war_hands                 = "Hands",
 
             -- Error / info messages
             war_could_not_join        = "Could not join: ",

@@ -359,6 +359,7 @@ function WAR.SYNC.tick()
             WAR.UI.refresh_hud()
 
         elseif a == "enemyStats" then
+            print(m)
             WAR.GAME.enemy_stats = {
                 jokers               = m.jokers or {},
                 joker_names          = m.joker_names or {},
@@ -374,8 +375,8 @@ function WAR.SYNC.tick()
                 discarded            = m.discarded or 0,
                 spent                = m.spent or 0,
                 round                = m.round or 0,
-                hand_levels          = m.hand_levels or {},
-                hand_chips_mult      = m.hand_chips_mult or {},
+                hands                = m.hands or {},
+                handlist             = m.handlist or {},
             }
             if WAR.UI.refresh_end_screen then WAR.UI.refresh_end_screen() end
 
