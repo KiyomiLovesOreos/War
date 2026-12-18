@@ -1750,8 +1750,8 @@ async def handle_game_stats(lobby, role, msg):
         'discarded':           float(msg.get('discarded') or 0),
         'spent':               float(msg.get('spent') or 0),
         'round':               float(msg.get('round') or 0),
-        'hand_levels':         dict(msg.get('hand_levels') or {}),
-        'hand_chips_mult':     dict(msg.get('hand_chips_mult') or {}),
+        'hands':               dict(msg.get('hands') or {}),
+        'handlist':            list(msg.get('handlist') or []),
     }
     lobby[f'{role}_stats'] = stats
     enemy_role = get_enemy_role(role)

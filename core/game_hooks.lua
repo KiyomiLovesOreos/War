@@ -446,13 +446,22 @@ function WAR.GAME.my_board()
     for _, card in ipairs(G.playing_cards) do
         deck[#deck+1] = WAR.DECK_SYNC.encode_playing_card(card)
     end
-    local hand_levels, hand_chips_mult = {}, {}
+    local hands = {}
+    local handlist = {}
     if G.GAME and G.GAME.hands then
         for name, h in pairs(G.GAME.hands) do
             if type(h) == "table" and h.level then
-                hand_levels[name]     = h.level
-                hand_chips_mult[name] = { chips = h.chips or 0, mult = h.mult or 0 }
+                local hand_table = {}
+                for k, v in pairs(h) do
+                    hand_table[k] = v
+                end
+                hands[name] = hand_table
             end
+        end
+    end
+    if G.handlist then
+        for i, hand in ipairs(G.handlist) do
+            handlist[i] = hand
         end
     end
     return {
@@ -470,8 +479,8 @@ function WAR.GAME.my_board()
         discarded            = (rs.cards_discarded and rs.cards_discarded.amt) or 0,
         spent                = (G.GAME and G.GAME.war_dollars_spent) or 0,
         round                = (G.GAME and G.GAME.round) or 0,
-        hand_levels          = hand_levels,
-        hand_chips_mult      = hand_chips_mult,
+        hands                = hands,
+        handlist             = handlist,
     }
 end
 
@@ -510,8 +519,8 @@ function WAR.GAME.send_board_stats()
         discarded            = board.discarded,
         spent                = board.spent,
         round                = board.round,
-        hand_levels          = board.hand_levels,
-        hand_chips_mult      = board.hand_chips_mult,
+        hands                = board.hands,
+        handlist             = board.handlist,
     })
     WAR.log(("[WAR NET] gameStats jokers=%d consumables=%d"):format(#board.jokers, #board.consumables))
 end

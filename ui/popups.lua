@@ -420,7 +420,6 @@ local function _board_panel(name, ante, lives, score, is_record, board)
             { n=G.UIT.T, config={ text=localize('war_end_board_waiting'), scale=0.28, colour=G.C.UI.TEXT_INACTIVE }},
         }}
     end
-
     return {
         n=G.UIT.R,
         config={ align="cm", minw=5.5, r=0.1, padding=0.1, colour=G.C.BLACK, emboss=0.05 },
@@ -446,7 +445,7 @@ local function _board_panel(name, ante, lives, score, is_record, board)
                             shadow = true,
                             button = "war_show_deck",
                             minw = 2,
-                            minh = 3,
+                            minh = 2.5,
                         },
                         nodes = {
                             {n=G.UIT.R, config={align = "cm"}, nodes={
@@ -454,6 +453,33 @@ local function _board_panel(name, ante, lives, score, is_record, board)
                             }},
                             {n=G.UIT.R, config={align = "cm"}, nodes={
                                 {n=G.UIT.T, config={text = localize('k_deck'), scale = 0.6, colour = G.C.WHITE}}
+                            }},
+                        }
+                    },
+                    {
+                        n = G.UIT.R,
+                        config = {
+                            handlist = board.handlist,
+                            hands = board.hands,
+                            align = "cm",
+                            colour = G.C.RED,
+                            padding = 0.05,
+                            r = 0.1,
+                            hover = true,
+                            shadow = true,
+                            button = "war_show_poker_hands",
+                            minw = 2,
+                            minh = 3,
+                        },
+                        nodes = {
+                            {n=G.UIT.R, config={align = "cm"}, nodes={
+                                {n=G.UIT.T, config={text = localize('k_view'), scale = 0.5, colour = G.C.WHITE}}
+                            }},
+                            {n=G.UIT.R, config={align = "cm"}, nodes={
+                                {n=G.UIT.T, config={text = localize('war_poker'), scale = 0.6, colour = G.C.WHITE}}
+                            }},
+                            {n=G.UIT.R, config={align = "cm"}, nodes={
+                                {n=G.UIT.T, config={text = localize('war_hands'), scale = 0.6, colour = G.C.WHITE}}
                             }},
                         }
                     }
@@ -483,6 +509,25 @@ function G.FUNCS.war_show_deck(e)
         c:remove()
         c = nil
     end
+end
+
+function G.FUNCS.war_show_poker_hands(e)
+    local temp_handlist = e.config.handlist
+    local temp_hands = e.config.hands
+    local temp2_handlist = SMODS.shallow_copy(G.handlist)
+    local temp2_hands = SMODS.shallow_copy(G.GAME.hands)
+    G.handlist = temp_handlist
+    G.GAME.hands = temp_hands
+    local ret = create_UIBox_current_hands()
+    ret.n = G.UIT.R
+    WAR.UI.open_popup(create_UIBox_generic_options({
+        contents = {
+            ret
+        },
+        back_func = "back_to_end_screen"
+    }))
+    G.handlist = temp2_handlist
+    G.GAME.hands = temp2_hands
 end
 
 local function _end_game_screen(won)
