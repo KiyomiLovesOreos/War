@@ -611,7 +611,7 @@ local function _end_game_screen(won)
 end
 
 function G.FUNCS.back_to_end_screen(e)
-    G.FUNCS.overlay_menu({ definition = _end_game_screen(WAR.GAME._end_won) })
+    G.FUNCS.overlay_menu({ definition = _end_game_screen(WAR.GAME._end_won), config = {no_esc = true} })
 end
 
 function WAR.UI.show_win_game()
@@ -619,7 +619,7 @@ function WAR.UI.show_win_game()
     WAR.GAME._end_screen = true
     WAR.GAME._end_won   = true
     WAR.GAME._end_view  = "opp"
-    G.FUNCS.overlay_menu({ definition = _end_game_screen(true) })
+    G.FUNCS.overlay_menu({ definition = _end_game_screen(true), config = {no_esc = true} })
     play_sound("cancel", 1.0, 0.8)
     play_sound("holo1",  0.865, 0.9)
 end
@@ -629,7 +629,7 @@ function WAR.UI.show_lose_game()
     WAR.GAME._end_screen = true
     WAR.GAME._end_won   = false
     WAR.GAME._end_view  = "opp"
-    G.FUNCS.overlay_menu({ definition = _end_game_screen(false) })
+    G.FUNCS.overlay_menu({ definition = _end_game_screen(false), config = {no_esc = true} })
     play_sound("cancel", 0.9, 0.7)
 end
 
@@ -637,12 +637,12 @@ end
 function WAR.UI.refresh_end_screen()
     if WAR.GAME._end_screen == nil or WAR.GAME._stats_refreshed then return end
     WAR.GAME._stats_refreshed = true
-    G.FUNCS.overlay_menu({ definition = _end_game_screen(WAR.GAME._end_won) })
+    G.FUNCS.overlay_menu({ definition = _end_game_screen(WAR.GAME._end_won), config = {no_esc = true} })
 end
 
 function G.FUNCS.war_end_toggle_view(e)
     WAR.GAME._end_view = WAR.GAME._end_view == "opp" and "mine" or "opp"
-    G.FUNCS.overlay_menu({ definition = _end_game_screen(WAR.GAME._end_won) })
+    G.FUNCS.overlay_menu({ definition = _end_game_screen(WAR.GAME._end_won), config = {no_esc = true} })
 end
 
 function G.FUNCS.war_end_to_menu(e)
